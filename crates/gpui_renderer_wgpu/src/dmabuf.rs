@@ -10,17 +10,19 @@
 //! - The decoder must not reuse the buffer while it is read. [`Submitted`] holds the caller's
 //!   `keep_alive` until the GPU has finished the submission.
 
+use crate::WgpuAtlas;
+use crate::wgpu_atlas::ReclaimPollState;
 use crate::wgpu_renderer::PodBounds;
 use anyhow::{Context as _, Result};
 use ash::{ext, khr, vk};
 use bytemuck::{Pod, Zeroable};
 use gpui::{PaintSurface, Scene, VideoAdapter, VideoColor, VideoSource, VideoSurface};
+use parking_lot::Mutex;
 use std::any::Any;
 use std::ffi::CStr;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 use wgpu::hal::api::Vulkan;
 
@@ -30,9 +32,6 @@ const MAX_IMPORTS: usize = 16;
 
 /// The most samples per axis that shrinking averages for one pixel.
 const MAX_TAPS: u32 = 8;
-
-/// How often to check for finished frames while no newer frame does it.
-const RECLAIM_INTERVAL: Duration = Duration::from_millis(50);
 
 /// How long to block for a decoder whose fences can't be waited for on the GPU.
 const WRITE_TIMEOUT: Duration = Duration::from_millis(500);
@@ -181,10 +180,35 @@ struct Layout {
     planes: [(u64, u64); 2],
 }
 
+/// Tells DMABufs apart. The kernel numbers them, and all file descriptors of one share its number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BufferId {
+    device: libc::dev_t,
+    inode: libc::ino_t,
+}
+
+impl BufferId {
+    fn of(fd: &OwnedFd) -> Result<Self> {
+        let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+        // SAFETY: `stat` has room for the result, which is only read if the call succeeded.
+        let stat = unsafe {
+            if libc::fstat(fd.as_raw_fd(), stat.as_mut_ptr()) != 0 {
+                return Err(std::io::Error::last_os_error()).context("identifying its buffer");
+            }
+            stat.assume_init()
+        };
+        Ok(Self {
+            device: stat.st_dev,
+            inode: stat.st_ino,
+        })
+    }
+}
+
 /// One buffer as a luma and a chroma texture over the same memory.
 #[derive(Clone)]
 struct Import {
     key: u64,
+    buffer: BufferId,
     layout: Layout,
     planes: [wgpu::Texture; 2],
 }
@@ -207,7 +231,11 @@ pub(crate) struct DmabufRenderer {
     render_node: Option<PathBuf>,
     /// Least recently drawn first.
     imports: Vec<Import>,
-    in_flight: Arc<InFlight>,
+    #[cfg(any(test, feature = "headless-renderer"))]
+    imports_made: usize,
+    /// Separate from the atlas's, which stops when the window closes. The decoder still needs the
+    /// window's last frames back then.
+    reclaim_poll: Arc<Mutex<ReclaimPollState>>,
     error: Option<String>,
 }
 
@@ -223,7 +251,9 @@ impl DmabufRenderer {
             gpu_name: adapter.get_info().name,
             render_node: render_node(adapter),
             imports: Vec::new(),
-            in_flight: Arc::default(),
+            #[cfg(any(test, feature = "headless-renderer"))]
+            imports_made: 0,
+            reclaim_poll: Arc::default(),
             error: None,
         }
     }
@@ -241,6 +271,11 @@ impl DmabufRenderer {
     #[cfg(any(test, feature = "headless-renderer"))]
     pub(crate) fn cached_imports(&self) -> usize {
         self.imports.len()
+    }
+
+    #[cfg(any(test, feature = "headless-renderer"))]
+    pub(crate) fn imports_made(&self) -> usize {
+        self.imports_made
     }
 
     /// Imports the scene's video buffers and binds them for drawing.
@@ -338,16 +373,26 @@ impl DmabufRenderer {
             modifier: *modifier,
             planes: *planes,
         };
+        let buffer = BufferId::of(fd)?;
         let cached = self.imports.iter().position(|import| import.key == *key);
         let cached = cached.map(|index| self.imports.remove(index));
-        let import = match cached.filter(|import| import.layout == layout) {
-            Some(import) => import,
-            None => Import {
-                key: *key,
-                layout,
-                planes: self.import_planes(fd, layout)?,
-            },
-        };
+        let import =
+            match cached.filter(|import| import.buffer == buffer && import.layout == layout) {
+                Some(import) => import,
+                None => {
+                    let planes = self.import_planes(fd, layout)?;
+                    #[cfg(any(test, feature = "headless-renderer"))]
+                    {
+                        self.imports_made += 1;
+                    }
+                    Import {
+                        key: *key,
+                        buffer,
+                        layout,
+                        planes,
+                    }
+                }
+            };
         // The frame that drew the evicted buffer may still be running. wgpu keeps textures until
         // the submissions that use them have finished.
         if self.imports.len() == MAX_IMPORTS {
@@ -577,16 +622,20 @@ impl DmabufRenderer {
             }
         };
 
-        self.in_flight.frames.fetch_add(1, Ordering::AcqRel);
         let submitted = Submitted {
             _keep_alive: frame.keep_alive,
             _imports: frame.imports,
             semaphores,
             device: (*self.device).clone(),
-            in_flight: self.in_flight.clone(),
         };
         self.queue.on_submitted_work_done(move || drop(submitted));
-        InFlight::reclaim(&self.in_flight, &self.device);
+        // wgpu notices finished work only when it submits or polls. Without this, the last frame
+        // before the window goes idle would never be given back to its decoder.
+        WgpuAtlas::schedule_reclaim_poll_with(
+            self.device.clone(),
+            self.queue.clone(),
+            self.reclaim_poll.clone(),
+        );
     }
 
     /// Records the transfer of the imports between the decoder and this device's queue.
@@ -867,7 +916,6 @@ struct Submitted {
     _imports: Vec<Import>,
     semaphores: Vec<vk::Semaphore>,
     device: wgpu::Device,
-    in_flight: Arc<InFlight>,
 }
 
 impl Drop for Submitted {
@@ -878,56 +926,6 @@ impl Drop for Submitted {
                 // SAFETY: The submission that waited for the semaphore has finished.
                 unsafe { device.raw_device().destroy_semaphore(semaphore, None) };
             }
-        }
-        self.in_flight.frames.fetch_sub(1, Ordering::AcqRel);
-    }
-}
-
-/// Counts the video frames the GPU hasn't finished.
-#[derive(Default)]
-struct InFlight {
-    frames: AtomicUsize,
-    reclaiming: AtomicBool,
-}
-
-impl InFlight {
-    /// Makes sure that frames are released when the window submits nothing after them.
-    ///
-    /// wgpu notices finished work only when it submits or polls. Without this, the last frame
-    /// before a window goes idle would never be given back to its decoder. This doesn't draw.
-    fn reclaim(this: &Arc<Self>, device: &Arc<wgpu::Device>) {
-        if this.reclaiming.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        let spawned = std::thread::Builder::new()
-            .name("gpui-video-reclaim".to_owned())
-            .spawn({
-                let this = this.clone();
-                let device = device.clone();
-                move || {
-                    loop {
-                        std::thread::sleep(RECLAIM_INTERVAL);
-                        if let Err(error) = device.poll(wgpu::PollType::Poll) {
-                            log::debug!("Releasing video frames stopped: {error}");
-                            this.reclaiming.store(false, Ordering::Release);
-                            return;
-                        }
-                        if this.frames.load(Ordering::Acquire) > 0 {
-                            continue;
-                        }
-                        this.reclaiming.store(false, Ordering::Release);
-                        // A frame submitted just before that relied on this thread.
-                        if this.frames.load(Ordering::Acquire) == 0
-                            || this.reclaiming.swap(true, Ordering::AcqRel)
-                        {
-                            return;
-                        }
-                    }
-                }
-            });
-        if let Err(error) = spawned {
-            log::warn!("Failed to start the thread that releases video frames: {error}");
-            this.reclaiming.store(false, Ordering::Release);
         }
     }
 }

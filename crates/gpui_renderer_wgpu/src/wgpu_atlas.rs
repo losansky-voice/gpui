@@ -41,7 +41,7 @@ fn etagere_point_to_device(point: etagere::Point) -> Point<DevicePixels> {
 
 #[cfg(not(target_family = "wasm"))]
 #[derive(Default)]
-struct ReclaimPollState {
+pub(crate) struct ReclaimPollState {
     running: bool,
     pending: Option<Arc<AtomicBool>>,
     stopped: bool,
@@ -141,7 +141,7 @@ impl WgpuAtlas {
     }
 
     #[cfg(not(target_family = "wasm"))]
-    fn schedule_reclaim_poll_with(
+    pub(crate) fn schedule_reclaim_poll_with(
         device: Arc<wgpu::Device>,
         queue: Arc<wgpu::Queue>,
         reclaim_poll: Arc<Mutex<ReclaimPollState>>,

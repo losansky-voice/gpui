@@ -25,6 +25,7 @@ use gpui_renderer_wgpu::WgpuHeadlessRenderer;
 
 const BACKGROUND: u32 = 0x0000ff;
 const WHITE: [u8; 3] = [255, 255, 255];
+const BLACK: [u8; 3] = [0, 0, 0];
 const BLUE: [u8; 3] = [0, 0, 255];
 /// Chroma without color.
 fn gray(_: usize) -> [u8; 2] {
@@ -118,6 +119,97 @@ fn frees_old_buffers() {
     assert_eq!(player.cached_imports(), 0, "no video is shown any more");
 }
 
+/// Buffers come back every few frames, and importing one takes time.
+#[test]
+fn imports_a_buffer_once() {
+    let mut player = Player::new(64);
+    let frame = player.frame(1, 64, 64, VideoColor::Bt709Full, |_, _| 255, gray);
+    for _ in 0..3 {
+        let image = player.show(frame.clone(), square(64), None);
+        assert_pixels(&image, 0..64, WHITE, 1);
+    }
+    let VideoSource::Dmabuf {
+        fd,
+        modifier,
+        planes,
+        ..
+    } = &frame.source;
+    // Decoders may export a new file descriptor of the same buffer for every frame.
+    let exported_again = Arc::new(VideoSurface {
+        width: 64,
+        height: 64,
+        color: VideoColor::Bt709Full,
+        source: VideoSource::Dmabuf {
+            key: 1,
+            fd: Arc::new(fd.try_clone().expect("duplicating the file descriptor")),
+            modifier: *modifier,
+            planes: *planes,
+        },
+    });
+    let image = player.show(exported_again, square(64), None);
+    assert_pixels(&image, 0..64, WHITE, 1);
+    assert_eq!(player.imports_made(), 1);
+}
+
+/// A decoder that restarts may count its keys from the beginning.
+#[test]
+fn shows_another_buffer_under_an_old_key() {
+    let mut player = Player::new(64);
+    let white = player.frame(1, 64, 64, VideoColor::Bt709Full, |_, _| 255, gray);
+    let image = player.show(white, square(64), None);
+    assert_pixels(&image, 0..64, WHITE, 1);
+    let black = player.frame(1, 64, 64, VideoColor::Bt709Full, |_, _| 0, gray);
+    let image = player.show(black, square(64), None);
+    assert_pixels(&image, 0..64, BLACK, 1);
+    assert_eq!(player.cached_imports(), 1, "the old buffer is let go");
+}
+
+/// Both pictures are in one buffer, so that only their layout tells them apart.
+#[test]
+fn shows_another_size_under_an_old_key() {
+    let mut player = Player::new(64);
+    let white_above_black = |_, y| if y < 32 { 255 } else { 0 };
+    let whole = player.frame(1, 64, 64, VideoColor::Bt709Full, white_above_black, gray);
+    let VideoSource::Dmabuf {
+        fd,
+        modifier,
+        planes: [(_, stride), chroma],
+        ..
+    } = &whole.source;
+    let lower_half = Arc::new(VideoSurface {
+        width: 64,
+        height: 32,
+        color: VideoColor::Bt709Full,
+        source: VideoSource::Dmabuf {
+            key: 1,
+            fd: fd.clone(),
+            modifier: *modifier,
+            planes: [(stride * 32, *stride), *chroma],
+        },
+    });
+    player.show(whole, square(64), None);
+    let image = player.show(lower_half, square(64), None);
+    assert_pixels(&image, 0..64, BLACK, 1);
+}
+
+#[test]
+fn shows_each_of_two_videos() {
+    let mut player = Player::new(64);
+    let white = player.frame(1, 64, 64, VideoColor::Bt709Full, |_, _| 255, gray);
+    let black = player.frame(2, 64, 64, VideoColor::Bt709Full, |_, _| 0, gray);
+    let half = |x| Bounds::new(point(px(x), px(0.)), size(px(32.), px(64.)));
+    // The second round draws from the cache.
+    for _ in 0..2 {
+        let image = player.paint(vec![
+            Painting::new(white.clone(), half(0.)),
+            Painting::new(black.clone(), half(32.)),
+        ]);
+        assert_pixels(&image, 0..32, WHITE, 1);
+        assert_pixels(&image, 32..64, BLACK, 1);
+    }
+    assert_eq!(player.imports_made(), 2);
+}
+
 /// The checkerboard also averages out when only the pixels around the center are sampled. Here
 /// those are all dark.
 #[test]
@@ -145,6 +237,37 @@ fn aligns_chroma_of_odd_sizes() {
 /// Draws the scene without a window, which would hold on to the frame as well.
 #[test]
 fn keeps_the_frame_until_the_gpu_has_drawn_it() {
+    let mut player = Player::new(64);
+    let dropped = draw_slowly(&mut player);
+    assert_eq!(dropped.try_recv(), Err(mpsc::TryRecvError::Empty));
+    // Nothing is drawn after it, so the renderer has to notice by itself.
+    dropped
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the frame is released once it is drawn");
+}
+
+#[test]
+fn releases_the_frame_after_its_window_closed() {
+    let mut player = Player::new(64);
+    let dropped = draw_slowly(&mut player);
+    // Other tests stay locked out, because anything they draw would release the frame.
+    let Player {
+        cx,
+        view,
+        renderer,
+        _queue,
+        ..
+    } = player;
+    drop((view, cx, renderer));
+    assert_eq!(dropped.try_recv(), Err(mpsc::TryRecvError::Empty));
+    dropped
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the frame is released once it is drawn");
+}
+
+/// Submits a video frame that the GPU is busy with for longer than submitting it takes. The
+/// returned channel receives a message when the frame's `keep_alive` is dropped.
+fn draw_slowly(player: &mut Player) -> mpsc::Receiver<()> {
     struct ReportDrop(mpsc::Sender<()>);
     impl Drop for ReportDrop {
         fn drop(&mut self) {
@@ -152,7 +275,6 @@ fn keeps_the_frame_until_the_gpu_has_drawn_it() {
         }
     }
 
-    let mut player = Player::new(64);
     let video = player.frame(1, 64, 64, VideoColor::Bt709Full, |_, _| 255, gray);
     let (sender, dropped) = mpsc::channel();
     let keep_alive: Arc<dyn Any + Send + Sync> = Arc::new(ReportDrop(sender));
@@ -164,7 +286,7 @@ fn keeps_the_frame_until_the_gpu_has_drawn_it() {
             ScaledPixels::from(side as f32),
         ),
     );
-    // Covering a large target many times keeps the GPU busy for longer than submitting takes.
+    // Covering a large target many times takes the GPU a while.
     let mut scene = Scene::default();
     for _ in 0..200 {
         scene.insert_primitive(PaintSurface {
@@ -182,13 +304,7 @@ fn keeps_the_frame_until_the_gpu_has_drawn_it() {
     renderer
         .render_scene(&scene, target)
         .expect("drawing the scene");
-    drop(scene);
-
-    assert_eq!(dropped.try_recv(), Err(mpsc::TryRecvError::Empty));
-    // Nothing is drawn after it, so the renderer has to notice by itself.
     dropped
-        .recv_timeout(Duration::from_secs(30))
-        .expect("the frame is released once it is drawn");
 }
 
 #[test]
@@ -209,7 +325,7 @@ fn does_not_request_frames() {
     assert_eq!(window.draw_count(), draws);
 }
 
-/// A window whose root paints at most one video frame on a blue background.
+/// A window whose root paints video frames on a blue background.
 struct Player {
     cx: TestAppContext,
     window: AnyWindowHandle,
@@ -236,7 +352,9 @@ impl Player {
         let side = px(f32::from(side));
         let window = cx
             .open_headless_window(size(side, side), |_, cx| {
-                cx.new(|_| PlayerView { painting: None })
+                cx.new(|_| PlayerView {
+                    paintings: Vec::new(),
+                })
             })
             .expect("opening an offscreen window");
         let view = window.entity(&cx).expect("the window has a root view");
@@ -288,22 +406,20 @@ impl Player {
         bounds: Bounds<Pixels>,
         mask: Option<Bounds<Pixels>>,
     ) -> BgraImage {
-        self.paint(Some(Painting {
-            surface,
-            keep_alive: Arc::new(()),
-            bounds,
+        self.paint(vec![Painting {
             mask,
-        }))
+            ..Painting::new(surface, bounds)
+        }])
     }
 
     fn hide(&mut self) -> BgraImage {
-        self.paint(None)
+        self.paint(Vec::new())
     }
 
-    fn paint(&mut self, painting: Option<Painting>) -> BgraImage {
+    fn paint(&mut self, paintings: Vec<Painting>) -> BgraImage {
         self.cx.update(|cx| {
             self.view.update(cx, |view, cx| {
-                view.painting = painting;
+                view.paintings = paintings;
                 cx.notify();
             })
         });
@@ -327,6 +443,10 @@ impl Player {
     fn cached_imports(&self) -> usize {
         self.renderer.0.borrow().cached_video_imports()
     }
+
+    fn imports_made(&self) -> usize {
+        self.renderer.0.borrow().video_imports_made()
+    }
 }
 
 #[derive(Clone)]
@@ -337,18 +457,29 @@ struct Painting {
     mask: Option<Bounds<Pixels>>,
 }
 
+impl Painting {
+    fn new(surface: Arc<VideoSurface>, bounds: Bounds<Pixels>) -> Self {
+        Self {
+            surface,
+            keep_alive: Arc::new(()),
+            bounds,
+            mask: None,
+        }
+    }
+}
+
 struct PlayerView {
-    painting: Option<Painting>,
+    paintings: Vec<Painting>,
 }
 
 impl Render for PlayerView {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let painting = self.painting.clone();
+        let paintings = self.paintings.clone();
         canvas(
             |_, _, _| (),
             move |bounds, _, window, _| {
                 window.paint_quad(fill(bounds, rgb(BACKGROUND)));
-                if let Some(painting) = painting {
+                for painting in paintings {
                     let mask = painting.mask.map(|bounds| ContentMask { bounds });
                     window.with_content_mask(mask, |window| {
                         window.paint_video(painting.bounds, painting.surface, painting.keep_alive)

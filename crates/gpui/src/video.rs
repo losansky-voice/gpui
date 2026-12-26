@@ -35,7 +35,8 @@ pub enum VideoSource {
     #[cfg(target_os = "linux")]
     Dmabuf {
         /// Identifies the buffer, not the picture in it. Frames that reuse a buffer should reuse
-        /// its key, so that it is imported once. Two buffers in use must not share a key.
+        /// its key, so that it is imported once. Keys must be unique across all decoders whose
+        /// frames a window paints: buffers that share a key are imported again for every frame.
         key: u64,
         /// The DMABuf.
         fd: std::sync::Arc<std::os::fd::OwnedFd>,

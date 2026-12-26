@@ -2821,6 +2821,12 @@ impl WgpuHeadlessRenderer {
         self.core.video.cached_imports()
     }
 
+    /// How many times a video buffer was imported, not counting reuse.
+    #[cfg(target_os = "linux")]
+    pub fn video_imports_made(&self) -> usize {
+        self.core.video.imports_made()
+    }
+
     fn ensure_render_target(&mut self, size: Size<DevicePixels>) -> anyhow::Result<()> {
         anyhow::ensure!(
             size.width.0 > 0 && size.height.0 > 0,
