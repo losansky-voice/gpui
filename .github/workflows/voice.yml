@@ -1,0 +1,54 @@
+# Checks the changes this fork carries on its `voice` branch. The inherited workflows only start
+# for pull requests, `main` and release branches.
+name: Fork checks
+
+on:
+  push:
+    branches: [voice]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: '0'
+
+jobs:
+  native:
+    name: Native (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with: { persist-credentials: false }
+      - if: runner.os == 'Linux'
+        uses: ./.github/actions/linux-deps
+      # Builds the platform's own backend and renderer along with the crates every platform shares.
+      - run: cargo clippy --locked -p gpui -p gpui_platform -p gpui_renderer_wgpu -p gpui_visual_tests --all-targets -- -D warnings
+      # Includes validating the shaders. Mesa's software renderer stands in for a GPU.
+      - if: runner.os == 'Linux'
+        run: cargo test --locked -p gpui_renderer_wgpu --lib
+      - name: Compile the video tests (NOT RUN, they need a GPU with a DRM render node)
+        run: cargo test --locked -p gpui_visual_tests --test video_surface --no-run
+      - name: Say what was not tested
+        shell: bash
+        run: echo "::warning::tests/video_surface.rs was only compiled. Hosted runners have no GPU, so run it on a Linux machine that has one."
+
+  cross:
+    name: iOS and web
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with: { persist-credentials: false }
+      - run: rustup target add aarch64-apple-ios-sim wasm32-unknown-unknown
+      - run: cargo check --locked -p gpui_platform_ios --target aarch64-apple-ios-sim
+      - run: cargo check --locked -p gpui_platform_web --no-default-features --target wasm32-unknown-unknown
