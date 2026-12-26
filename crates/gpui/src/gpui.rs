@@ -69,6 +69,7 @@ mod taffy;
 mod text_system;
 mod transformation;
 mod util;
+mod video;
 mod view;
 mod window;
 mod window_context;
@@ -341,6 +342,7 @@ pub use text_system::{
 };
 pub use transformation::{Easing, TimedTransformation, Transformation, TransformationMatrix};
 pub use util::{FutureExt, Timeout};
+pub use video::{VideoAdapter, VideoColor, VideoSource, VideoSurface};
 #[doc(hidden)]
 pub use view::ViewElement;
 pub use view::{AnyView, AnyWeakView, EmptyView, View};

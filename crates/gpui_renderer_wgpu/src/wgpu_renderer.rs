@@ -1,3 +1,5 @@
+#[cfg(target_os = "linux")]
+use crate::dmabuf::DmabufRenderer;
 use crate::{CompositorGpuHint, DeviceErrorState, WgpuAtlas, WgpuContext};
 use anyhow::{Context as _, Result};
 use bytemuck::{Pod, Zeroable};
@@ -79,9 +81,9 @@ struct DepthTexture {
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct PodBounds {
-    origin: [f32; 2],
-    size: [f32; 2],
+pub(crate) struct PodBounds {
+    pub(crate) origin: [f32; 2],
+    pub(crate) size: [f32; 2],
 }
 
 impl From<Bounds<ScaledPixels>> for PodBounds {
@@ -93,12 +95,10 @@ impl From<Bounds<ScaledPixels>> for PodBounds {
     }
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct SurfaceParams {
-    bounds: PodBounds,
-    content_mask: PodBounds,
-}
+/// Size of `SurfaceParams` in `shaders.wgsl`.
+const SURFACE_PARAMS_SIZE: u64 = 112;
+#[cfg(target_os = "linux")]
+const _: () = assert!(size_of::<crate::dmabuf::SurfaceParams>() as u64 == SURFACE_PARAMS_SIZE);
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -131,7 +131,7 @@ struct WgpuPipelines {
     mono_sprites: wgpu::RenderPipeline,
     subpixel_sprites: Option<wgpu::RenderPipeline>,
     poly_sprites: wgpu::RenderPipeline,
-    #[allow(dead_code)]
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     surfaces: wgpu::RenderPipeline,
     premultiplied_alpha: bool,
 }
@@ -229,6 +229,8 @@ struct WgpuRendererCore {
     #[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
     target_format: wgpu::TextureFormat,
     max_texture_size: u32,
+    #[cfg(target_os = "linux")]
+    video: DmabufRenderer,
 }
 
 /// GPU resources of a windowed renderer. A surface is only ever configured against the
@@ -691,9 +693,7 @@ impl WgpuRendererCore {
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
-                        min_binding_size: NonZeroU64::new(
-                            std::mem::size_of::<SurfaceParams>() as u64
-                        ),
+                        min_binding_size: NonZeroU64::new(SURFACE_PARAMS_SIZE),
                     },
                     count: None,
                 },
@@ -1133,6 +1133,18 @@ impl WgpuRenderer {
         })
     }
 
+    /// The GPU that video has to be decoded on to be drawn by this renderer.
+    pub fn video_adapter(&self) -> gpui::VideoAdapter {
+        self.core()
+            .map(WgpuRendererCore::video_adapter)
+            .unwrap_or_default()
+    }
+
+    /// Takes the reason the last video frame that couldn't be drawn failed.
+    pub fn take_video_error(&mut self) -> Option<String> {
+        self.core_mut()?.take_video_error()
+    }
+
     pub fn max_texture_size(&self) -> u32 {
         self.max_texture_size
     }
@@ -1368,6 +1380,8 @@ impl WgpuRendererCore {
             ],
         });
         let max_texture_size = device.limits().max_texture_dimension_2d;
+        #[cfg(target_os = "linux")]
+        let video = DmabufRenderer::new(&context.adapter, Arc::clone(&device), Arc::clone(&queue));
 
         Self {
             resources: WgpuResources {
@@ -1396,11 +1410,28 @@ impl WgpuRendererCore {
             #[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
             target_format,
             max_texture_size,
+            #[cfg(target_os = "linux")]
+            video,
         }
     }
 
     fn resources(&self) -> &WgpuResources {
         &self.resources
+    }
+
+    fn video_adapter(&self) -> gpui::VideoAdapter {
+        cfg_select! {
+            target_os = "linux" => self.video.adapter(),
+            _ => gpui::VideoAdapter::default(),
+        }
+    }
+
+    fn take_video_error(&mut self) -> Option<String> {
+        cfg_select! {
+            target_os = "linux" => self.video.take_error(),
+            // No `VideoSource` exists for this platform, so no video can fail.
+            _ => None,
+        }
     }
 
     fn rebuild_pipelines(
@@ -1506,6 +1537,12 @@ impl WgpuRendererCore {
             bytemuck::bytes_of(&globals),
         );
         self.prepare_texture_bind_groups(scene);
+        #[cfg(target_os = "linux")]
+        let video = self.video.prepare(
+            scene,
+            &self.resources.bind_group_layouts.surfaces,
+            &self.resources.atlas_sampler,
+        );
         self.ensure_depth_texture(size);
         let depth_view = &self
             .depth_texture
@@ -1650,9 +1687,17 @@ impl WgpuRendererCore {
                             &mut pass,
                         )?;
                     }
-                    // Surfaces are macOS-only for video playback and are not
-                    // implemented by the WGPU renderer.
-                    PrimitiveBatch::Surfaces(_surfaces) => {}
+                    #[cfg(target_os = "linux")]
+                    PrimitiveBatch::Surfaces(range) => {
+                        for bind_group in video.bind_groups[range].iter().flatten() {
+                            pass.set_pipeline(&self.resources().pipelines.surfaces);
+                            pass.set_bind_group(1, bind_group, &[]);
+                            pass.draw(0..4, 0..1);
+                        }
+                    }
+                    // Nothing can paint a surface: `VideoSource` has no variant here.
+                    #[cfg(not(target_os = "linux"))]
+                    PrimitiveBatch::Surfaces(_) => {}
                     // Native views are only composited by the Metal renderer.
                     PrimitiveBatch::NativeViews(_) => {}
                 }
@@ -1662,9 +1707,14 @@ impl WgpuRendererCore {
             }
         }
 
-        self.resources()
-            .queue
-            .submit(std::iter::once(encoder.finish()));
+        cfg_select! {
+            target_os = "linux" => self.video.submit(encoder.finish(), video),
+            _ => {
+                self.resources()
+                    .queue
+                    .submit(std::iter::once(encoder.finish()));
+            }
+        }
         Ok(())
     }
 
@@ -2765,6 +2815,12 @@ impl WgpuHeadlessRenderer {
         })
     }
 
+    /// How many video buffers are imported and ready to be drawn again.
+    #[cfg(target_os = "linux")]
+    pub fn cached_video_imports(&self) -> usize {
+        self.core.video.cached_imports()
+    }
+
     fn ensure_render_target(&mut self, size: Size<DevicePixels>) -> anyhow::Result<()> {
         anyhow::ensure!(
             size.width.0 > 0 && size.height.0 > 0,
@@ -2876,6 +2932,14 @@ impl gpui::PlatformHeadlessRenderer for WgpuHeadlessRenderer {
 
     fn sprite_atlas(&self) -> Rc<dyn gpui::PlatformAtlas> {
         self.core.atlas.clone()
+    }
+
+    fn video_adapter(&self) -> gpui::VideoAdapter {
+        self.core.video_adapter()
+    }
+
+    fn take_video_error(&mut self) -> Option<String> {
+        self.core.take_video_error()
     }
 
     #[cfg(feature = "bench-support")]

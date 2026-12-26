@@ -3,7 +3,7 @@ use crate::{
     DrawOutcome, GpuSpecs, HeadlessAtlas, KeyDownEvent, Modifiers, NativeViewId, Pixels, Platform,
     PlatformAtlas, PlatformDisplay, PlatformHeadlessRenderer, PlatformInput, PlatformInputHandler,
     PlatformWindow, Point, PromptButton, RequestFrameOptions, Scene, Size, TextInputConfiguration,
-    TextInputStateChange, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
+    TextInputStateChange, VideoAdapter, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
     WindowControlArea, WindowInsets, WindowParams, WindowVisibility, platform::test::TestPlatform,
 };
 use gpui_util::ResultExt as _;
@@ -793,6 +793,19 @@ impl PlatformWindow for TestWindow {
     }
 
     fn update_ime_position(&self, _bounds: Bounds<Pixels>) {}
+
+    fn video_adapter(&self) -> VideoAdapter {
+        let state = self.0.lock();
+        state
+            .renderer
+            .as_ref()
+            .map(|renderer| renderer.video_adapter())
+            .unwrap_or_default()
+    }
+
+    fn take_video_error(&self) -> Option<String> {
+        self.0.lock().renderer.as_mut()?.take_video_error()
+    }
 
     fn gpu_specs(&self) -> Option<GpuSpecs> {
         None

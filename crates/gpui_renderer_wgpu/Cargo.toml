@@ -51,6 +51,11 @@ font-kit = { workspace = true, optional = true }
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
 wgpu = { workspace = true, features = ["std", "metal", "gles", "vulkan", "wgsl", "webgpu"] }
 
+# Video frames are imported and synchronized through Vulkan. The version has to match wgpu-hal's.
+[target.'cfg(target_os = "linux")'.dependencies]
+ash = { version = "0.38.0", default-features = false, features = ["std"] }
+libc.workspace = true
+
 [target.'cfg(not(any(target_os = "linux", target_os = "freebsd")))'.dependencies]
 wgpu = { workspace = true, default-features = true }
 

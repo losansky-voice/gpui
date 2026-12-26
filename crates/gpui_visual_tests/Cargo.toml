@@ -40,6 +40,10 @@ required-features = ["test-support"]
 name = "invariants"
 required-features = ["test-support"]
 
+[[test]]
+name = "video_surface"
+required-features = ["test-support"]
+
 [dependencies]
 anyhow.workspace = true
 gpui = { workspace = true, optional = true }
@@ -50,3 +54,8 @@ serde_json.workspace = true
 
 [dev-dependencies]
 gpui_visual_tests = { path = ".", features = ["test-support"] }
+
+# `tests/video_surface.rs` allocates video frames with GBM and counts the renderer's imports.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+gbm = { version = "0.18.0", default-features = false }
+gpui_renderer_wgpu = { workspace = true, features = ["headless-renderer"] }

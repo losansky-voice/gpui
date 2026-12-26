@@ -17,8 +17,8 @@ use gpui::{
     DispatchEventResult, DisplayId, Edges, GpuSpecs, Modifiers, Pixels, PlatformAtlas,
     PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point, PromptButton,
     PromptLevel, RequestFrameOptions, Scene, Size, TextInputConfiguration, TextInputStateChange,
-    TouchEvent, TouchId, TouchPhase, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
-    WindowInsets, WindowParams, WindowVisibility, px, size,
+    TouchEvent, TouchId, TouchPhase, VideoAdapter, WindowAppearance, WindowBackgroundAppearance,
+    WindowBounds, WindowInsets, WindowParams, WindowVisibility, px, size,
 };
 use gpui_platform_apple::main_thread_marker;
 use gpui_renderer_metal::{Context as MetalContext, MetalRenderer};
@@ -1018,6 +1018,15 @@ impl PlatformWindow for IosWindow {
 
     fn is_subpixel_rendering_supported(&self) -> bool {
         false
+    }
+
+    fn video_adapter(&self) -> VideoAdapter {
+        VideoAdapter::default()
+    }
+
+    // No `VideoSource` exists for this platform, so no video can fail.
+    fn take_video_error(&self) -> Option<String> {
+        None
     }
 
     fn gpu_specs(&self) -> Option<GpuSpecs> {

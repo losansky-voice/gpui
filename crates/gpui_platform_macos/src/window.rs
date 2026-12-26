@@ -2437,6 +2437,15 @@ impl PlatformWindow for MacWindow {
         self.0.lock().renderer.sprite_atlas().clone()
     }
 
+    fn video_adapter(&self) -> gpui::VideoAdapter {
+        gpui::VideoAdapter::default()
+    }
+
+    // No `VideoSource` exists for this platform, so no video can fail.
+    fn take_video_error(&self) -> Option<String> {
+        None
+    }
+
     fn gpu_specs(&self) -> Option<gpui::GpuSpecs> {
         Some(self.0.lock().renderer.gpu_specs())
     }

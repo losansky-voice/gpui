@@ -6,9 +6,9 @@ use gpui::{
     AnyWindowHandle, Bounds, Decorations, DevicePixels, DisplayId, ForegroundExecutor, GpuSpecs,
     Modifiers, Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler,
     PlatformWindow, Point, PromptButton, PromptLevel, RequestFrameOptions, ResizeEdge,
-    ScaledPixels, Scene, Size, Tiling, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
-    WindowDecorations, WindowKind, WindowParams, WindowVisibility, popup::PopupNotSupportedError,
-    px,
+    ScaledPixels, Scene, Size, Tiling, VideoAdapter, WindowAppearance, WindowBackgroundAppearance,
+    WindowBounds, WindowDecorations, WindowKind, WindowParams, WindowVisibility,
+    popup::PopupNotSupportedError, px,
 };
 use gpui_renderer_wgpu::{CompositorGpuHint, WgpuRenderer, WgpuSurfaceConfig};
 
@@ -2158,6 +2158,24 @@ impl PlatformWindow for X11Window {
         let client = state.client.clone();
         drop(state);
         client.update_ime_position(bounds);
+    }
+
+    fn video_adapter(&self) -> VideoAdapter {
+        let state = self.0.state.borrow();
+        state
+            .renderer
+            .as_ref()
+            .map(|renderer| renderer.video_adapter())
+            .unwrap_or_default()
+    }
+
+    fn take_video_error(&self) -> Option<String> {
+        self.0
+            .state
+            .borrow_mut()
+            .renderer
+            .as_mut()?
+            .take_video_error()
     }
 
     fn gpu_specs(&self) -> Option<GpuSpecs> {

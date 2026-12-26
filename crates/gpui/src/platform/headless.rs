@@ -8,8 +8,8 @@ use crate::{
     Bounds, Capslock, DispatchEventResult, DisplayId, DrawOutcome, ForegroundExecutor,
     FrameRequestSource, GpuSpecs, HeadlessAtlas, Modifiers, Pixels, PlatformAtlas, PlatformDisplay,
     PlatformInput, PlatformInputHandler, PlatformWindow, Point, PromptButton, PromptLevel,
-    RequestFrameOptions, Scene, Size, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
-    WindowParams, WindowVisibility,
+    RequestFrameOptions, Scene, Size, VideoAdapter, WindowAppearance, WindowBackgroundAppearance,
+    WindowBounds, WindowParams, WindowVisibility,
 };
 use futures::channel::oneshot;
 use gpui_scheduler::Instant;
@@ -400,6 +400,15 @@ impl PlatformWindow for HeadlessWindow {
     }
 
     fn update_ime_position(&self, _bounds: Bounds<Pixels>) {}
+
+    fn video_adapter(&self) -> VideoAdapter {
+        VideoAdapter::default()
+    }
+
+    // Nothing is drawn, so no video can fail.
+    fn take_video_error(&self) -> Option<String> {
+        None
+    }
 
     fn gpu_specs(&self) -> Option<GpuSpecs> {
         None

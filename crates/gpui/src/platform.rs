@@ -85,7 +85,8 @@ use crate::{
     Edges, ExternalDragPayload, Font, FontId, FontMetrics, FontRun, ForegroundExecutor, GlyphId,
     GpuSpecs, Hsla, Image, Keymap, LineLayout, MissingGlyphSink, Pixels, PlatformGestures,
     PlatformInput, Point, Priority, RenderGlyphParams, RenderImageParams, RenderSvgParams, Scene,
-    ShapedGlyph, ShapedRun, SharedString, Size, Task, TileId, Window, point, px, size,
+    ShapedGlyph, ShapedRun, SharedString, Size, Task, TileId, VideoAdapter, Window, point, px,
+    size,
 };
 #[cfg(test)]
 use anyhow::Context as _;
@@ -1465,6 +1466,10 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn sprite_atlas(&self) -> Rc<dyn PlatformAtlas>;
     fn is_subpixel_rendering_supported(&self) -> bool;
     fn gpu_specs(&self) -> Option<GpuSpecs>;
+    /// The GPU that video for [`Window::paint_video`] has to be decoded on.
+    fn video_adapter(&self) -> VideoAdapter;
+    /// Takes the reason the last video frame that couldn't be drawn failed.
+    fn take_video_error(&self) -> Option<String>;
 
     fn show_window_menu(&self, _position: Point<Pixels>) {}
     fn window_controls(&self) -> WindowControls {
@@ -1718,6 +1723,16 @@ pub trait PlatformHeadlessRenderer {
 
     /// Returns the sprite atlas used by this renderer.
     fn sprite_atlas(&self) -> Rc<dyn PlatformAtlas>;
+
+    /// The GPU that video for [`Window::paint_video`] has to be decoded on.
+    fn video_adapter(&self) -> VideoAdapter {
+        VideoAdapter::default()
+    }
+
+    /// Takes the reason the last video frame that couldn't be drawn failed.
+    fn take_video_error(&mut self) -> Option<String> {
+        None
+    }
 
     /// Waits for frames submitted by [`Self::render_scene`] since the last call to
     /// finish, then returns their GPU statistics. Fails with [`GpuStatsUnsupported`]

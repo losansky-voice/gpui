@@ -39,9 +39,9 @@ use gpui::{
     AnyWindowHandle, Bounds, Capslock, Corners, Decorations, DevicePixels, ExternalDragPayload,
     FrameRequestSource, GpuSpecs, Modifiers, Pixels, PlatformAtlas, PlatformDisplay,
     PlatformFrameSignal, PlatformInput, PlatformInputHandler, PlatformWindow, Point, PromptButton,
-    PromptLevel, RequestFrameOptions, ResizeEdge, Scene, Size, Tiling, WindowAppearance,
-    WindowBackgroundAppearance, WindowBounds, WindowControls, WindowDecorations, WindowKind,
-    WindowParams, WindowVisibility,
+    PromptLevel, RequestFrameOptions, ResizeEdge, Scene, Size, Tiling, VideoAdapter,
+    WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControls, WindowDecorations,
+    WindowKind, WindowParams, WindowVisibility,
     layer_shell::{Anchor, LayerShellNotSupportedError},
     popup::PopupOptions,
     px, size,
@@ -2268,6 +2268,19 @@ impl PlatformWindow for WaylandWindow {
             return;
         }
         state.client.update_ime_position(bounds);
+    }
+
+    fn video_adapter(&self) -> VideoAdapter {
+        let state = self.borrow();
+        state
+            .renderer
+            .as_ref()
+            .map(|renderer| renderer.video_adapter())
+            .unwrap_or_default()
+    }
+
+    fn take_video_error(&self) -> Option<String> {
+        self.borrow_mut().renderer.as_mut()?.take_video_error()
     }
 
     fn gpu_specs(&self) -> Option<GpuSpecs> {

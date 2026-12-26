@@ -1542,19 +1542,22 @@ fn fs_poly_sprite(input: PolySpriteVarying) -> @location(0) vec4<f32> {
 struct SurfaceParams {
     bounds: Bounds,
     content_mask: Bounds,
+    // Rows that map (y, cb, cr, 1) to red, green and blue.
+    ycbcr_to_red: vec4<f32>,
+    ycbcr_to_green: vec4<f32>,
+    ycbcr_to_blue: vec4<f32>,
+    // The picture's size in luma pixels.
+    source_size: vec2<f32>,
+    // How many samples per axis to average for one pixel.
+    luma_taps: vec2<u32>,
+    chroma_taps: vec2<u32>,
+    pad: vec2<u32>,
 }
 
 @group(1) @binding(0) var<uniform> surface_locals: SurfaceParams;
 @group(1) @binding(1) var t_y: texture_2d<f32>;
 @group(1) @binding(2) var t_cb_cr: texture_2d<f32>;
 @group(1) @binding(3) var s_surface: sampler;
-
-const ycbcr_to_RGB = mat4x4<f32>(
-    vec4<f32>( 1.0000f,  1.0000f,  1.0000f, 0.0),
-    vec4<f32>( 0.0000f, -0.3441f,  1.7720f, 0.0),
-    vec4<f32>( 1.4020f, -0.7141f,  0.0000f, 0.0),
-    vec4<f32>(-0.7010f,  0.5291f, -0.8860f, 1.0),
-);
 
 struct SurfaceVarying {
     @builtin(position) position: vec4<f32>,
@@ -1573,12 +1576,46 @@ fn vs_surface(@builtin(vertex_index) vertex_id: u32) -> SurfaceVarying {
     return out;
 }
 
+// Offset of a sample from the pixel's center, in pixels, when `taps` samples cover the pixel.
+fn tap_offset(index: vec2<u32>, taps: vec2<u32>) -> vec2<f32> {
+    return (vec2<f32>(index) + 0.5) / vec2<f32>(taps) - 0.5;
+}
+
 @fragment
 fn fs_surface(input: SurfaceVarying) -> @location(0) vec4<f32> {
-    let y_cb_cr = vec4<f32>(
-        textureSampleLevel(t_y, s_surface, input.texture_position, 0.0).r,
-        textureSampleLevel(t_cb_cr, s_surface, input.texture_position, 0.0).rg,
-        1.0);
+    // Positions are in luma pixels. Averaging all source pixels under the drawn pixel keeps
+    // fine detail, such as text, from flickering when the video is shrunk.
+    let center = input.texture_position * surface_locals.source_size;
+    let footprint = surface_locals.source_size / surface_locals.bounds.size;
 
-    return ycbcr_to_RGB * y_cb_cr;
+    var luma = 0.0;
+    let luma_taps = surface_locals.luma_taps;
+    for (var y = 0u; y < luma_taps.y; y += 1u) {
+        for (var x = 0u; x < luma_taps.x; x += 1u) {
+            let position = center + tap_offset(vec2<u32>(x, y), luma_taps) * footprint;
+            luma += textureSampleLevel(t_y, s_surface, position / surface_locals.source_size, 0.0).r;
+        }
+    }
+    luma /= f32(luma_taps.x * luma_taps.y);
+
+    // A chroma texel covers two luma pixels per axis. With an odd size, the last one covers a
+    // pixel beyond the picture, so the chroma plane is not just the picture's size halved.
+    var chroma = vec2<f32>(0.0);
+    let chroma_taps = surface_locals.chroma_taps;
+    let chroma_extent = 2.0 * vec2<f32>(textureDimensions(t_cb_cr));
+    for (var y = 0u; y < chroma_taps.y; y += 1u) {
+        for (var x = 0u; x < chroma_taps.x; x += 1u) {
+            let position = center + tap_offset(vec2<u32>(x, y), chroma_taps) * footprint;
+            chroma += textureSampleLevel(t_cb_cr, s_surface, position / chroma_extent, 0.0).rg;
+        }
+    }
+    chroma /= f32(chroma_taps.x * chroma_taps.y);
+
+    let ycbcr = vec4<f32>(luma, chroma, 1.0);
+    let rgb = vec3<f32>(
+        dot(surface_locals.ycbcr_to_red, ycbcr),
+        dot(surface_locals.ycbcr_to_green, ycbcr),
+        dot(surface_locals.ycbcr_to_blue, ycbcr),
+    );
+    return vec4<f32>(saturate(rgb), 1.0);
 }

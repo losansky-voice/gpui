@@ -42,8 +42,9 @@ use crate::{
     Scene, Shadow, SharedString, Size, SpriteAnimationId, StrikethroughStyle, Style,
     SubpixelSprite, Subscription, Task, TextInputConfiguration, TextInputStateChange,
     TextRenderingMode, TextStyle, TextStyleRefinement, ThermalState, TransformationMatrix,
-    Underline, UnderlineStyle, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
-    WindowControls, WindowInsets, WindowOptions, WindowParams, WindowTextSystem, WindowVisibility,
+    Underline, UnderlineStyle, VideoAdapter, VideoSurface, WindowAppearance,
+    WindowBackgroundAppearance, WindowBounds, WindowControls, WindowInsets, WindowOptions,
+    WindowParams, WindowTextSystem, WindowVisibility,
     app::Effect,
     arena::Arena,
     element::PathHash,
@@ -5901,6 +5902,59 @@ impl Window {
             content_mask,
             image_buffer,
         });
+    }
+
+    /// Paints a video frame that is already in GPU memory, stretched to `bounds`, into the scene
+    /// for the next frame at the current z-index.
+    ///
+    /// `keep_alive` stops the frame's owner, such as a decoder, from reusing the memory. It is
+    /// dropped, possibly on another thread, once a newer frame has replaced this one and the GPU
+    /// has finished every frame that shows it.
+    ///
+    /// If the frame can't be drawn, its area shows what is behind it and
+    /// [`Self::take_video_error`] says why. Painting a video doesn't request further frames.
+    ///
+    /// This method should only be called as part of the paint phase of element drawing.
+    pub fn paint_video(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        surface: Arc<VideoSurface>,
+        keep_alive: Arc<dyn Any + Send + Sync>,
+    ) {
+        self.invalidator.debug_assert_paint();
+
+        #[cfg(target_os = "linux")]
+        {
+            let bounds = self.snap_bounds(bounds);
+            let content_mask = self.snapped_content_mask();
+            self.rendered_frame.insert_primitive(crate::PaintSurface {
+                order: 0,
+                bounds,
+                content_mask,
+                video: surface,
+                keep_alive,
+            });
+        }
+        // Without a `VideoSource` variant there is no surface to call this with. Adding one makes
+        // this match fail to compile until the platform draws it.
+        #[cfg(not(target_os = "linux"))]
+        {
+            _ = (bounds, keep_alive);
+            match surface.source {}
+        }
+    }
+
+    /// The GPU this window draws with, on which video for [`Self::paint_video`] has to be decoded.
+    pub fn video_adapter(&self) -> VideoAdapter {
+        self.platform_window.video_adapter()
+    }
+
+    /// Returns why the last video frame that couldn't be drawn failed, once.
+    ///
+    /// Frames are imported when the window presents, after [`Self::paint_video`] returned, so
+    /// check this when painting the next one.
+    pub fn take_video_error(&mut self) -> Option<String> {
+        self.platform_window.take_video_error()
     }
 
     /// Add a node to the layout tree for the current frame. Takes the `Style` of the element for which

@@ -1223,6 +1223,11 @@ pub struct PaintSurface {
     pub content_mask: ContentMask<ScaledPixels>,
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     pub image_buffer: objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>,
+    #[cfg(target_os = "linux")]
+    pub video: std::sync::Arc<crate::VideoSurface>,
+    /// Dropped once the GPU has drawn every frame that contains this surface.
+    #[cfg(target_os = "linux")]
+    pub keep_alive: std::sync::Arc<dyn std::any::Any + Send + Sync>,
 }
 
 impl From<PaintSurface> for Primitive {

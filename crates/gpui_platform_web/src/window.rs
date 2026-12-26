@@ -11,8 +11,8 @@ use gpui::{
     FrameRequestSource, GpuSpecs, Modifiers, MouseButton, Pixels, PlatformAtlas, PlatformDisplay,
     PlatformInput, PlatformInputHandler, PlatformWindow, Point, PromptButton, PromptLevel,
     RequestFrameOptions, ResizeEdge, Scene, Size, TextInputConfiguration, TextInputStateChange,
-    WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControls, WindowInsets,
-    WindowParams, WindowVisibility, px,
+    VideoAdapter, WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControls,
+    WindowInsets, WindowParams, WindowVisibility, px,
 };
 use gpui_renderer_wgpu::{WgpuContext, WgpuRenderer, WgpuSurfaceConfig, wgpu};
 use wasm_bindgen::prelude::*;
@@ -1032,6 +1032,15 @@ impl PlatformWindow for WebWindow {
             .borrow()
             .renderer
             .supports_dual_source_blending()
+    }
+
+    fn video_adapter(&self) -> VideoAdapter {
+        VideoAdapter::default()
+    }
+
+    // No `VideoSource` exists for this platform, so no video can fail.
+    fn take_video_error(&self) -> Option<String> {
+        None
     }
 
     fn gpu_specs(&self) -> Option<GpuSpecs> {
