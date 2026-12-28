@@ -23,12 +23,17 @@ use std::ffi::CStr;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use wgpu::hal::api::Vulkan;
 
-/// How many buffers stay imported. Decoders cycle through a small pool, and importing a buffer
-/// again for every frame would cost time.
-const MAX_IMPORTS: usize = 16;
+/// How long a buffer stays imported after it was last drawn. Every decoder cycles through a small
+/// pool, and importing a buffer again for every frame would cost time. A pool that isn't used any
+/// more is let go with the next frame after this.
+const KEEP_IMPORT: Duration = Duration::from_secs(1);
+
+/// The most buffers that stay imported. Only protects the memory from a caller that brings a new
+/// buffer for every frame: H.264 pools have up to 16 pictures plus a few, and most far fewer.
+const MAX_IMPORTS: usize = 64;
 
 /// The most samples per axis that shrinking averages for one pixel.
 const MAX_TAPS: u32 = 8;
@@ -211,6 +216,7 @@ struct Import {
     buffer: BufferId,
     layout: Layout,
     planes: [wgpu::Texture; 2],
+    last_drawn: Instant,
 }
 
 /// The video surfaces of one frame, ready to be drawn.
@@ -291,9 +297,10 @@ impl DmabufRenderer {
             self.imports.clear();
             return frame;
         }
+        let now = Instant::now();
         for surface in &scene.surfaces {
             let VideoSource::Dmabuf { fd, .. } = &surface.video.source;
-            let import = match self.import(&surface.video) {
+            let import = match self.import(&surface.video, now) {
                 Ok(import) => import,
                 Err(error) => {
                     self.error = Some(format!("Can't show a video frame: {error:#}"));
@@ -313,6 +320,9 @@ impl DmabufRenderer {
                 frame.buffers.push(fd.clone());
             }
         }
+        // After the loop, so that a buffer which is drawn again after a pause stays.
+        self.imports
+            .retain(|import| now.duration_since(import.last_drawn) < KEEP_IMPORT);
         frame
     }
 
@@ -360,7 +370,7 @@ impl DmabufRenderer {
     }
 
     /// Returns the cached import of the surface's buffer, or imports it.
-    fn import(&mut self, surface: &VideoSurface) -> Result<Import> {
+    fn import(&mut self, surface: &VideoSurface, now: Instant) -> Result<Import> {
         let VideoSource::Dmabuf {
             key,
             fd,
@@ -378,7 +388,10 @@ impl DmabufRenderer {
         let cached = cached.map(|index| self.imports.remove(index));
         let import =
             match cached.filter(|import| import.buffer == buffer && import.layout == layout) {
-                Some(import) => import,
+                Some(import) => Import {
+                    last_drawn: now,
+                    ..import
+                },
                 None => {
                     let planes = self.import_planes(fd, layout)?;
                     #[cfg(any(test, feature = "headless-renderer"))]
@@ -390,6 +403,7 @@ impl DmabufRenderer {
                         buffer,
                         layout,
                         planes,
+                        last_drawn: now,
                     }
                 }
             };

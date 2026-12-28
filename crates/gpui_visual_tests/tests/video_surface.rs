@@ -113,10 +113,53 @@ fn frees_old_buffers() {
         let image = player.show(frame, square(64), None);
         assert_pixels(&image, 0..64, WHITE, 1);
         let cached = player.cached_imports();
-        assert!((1..=16).contains(&cached), "{cached} cached imports");
+        assert!((1..=64).contains(&cached), "{cached} cached imports");
     }
     player.hide();
     assert_eq!(player.cached_imports(), 0, "no video is shown any more");
+}
+
+/// Each decoder has a pool of its own, so the buffers add up.
+#[test]
+fn imports_the_buffers_of_several_videos_once() {
+    let mut player = Player::new(64);
+    let pools: Vec<Vec<_>> = (0..4)
+        .map(|video| {
+            (0..8)
+                .map(|buffer| {
+                    let key = video * 8 + buffer;
+                    player.frame(key, 64, 64, VideoColor::Bt709Full, |_, _| 255, gray)
+                })
+                .collect()
+        })
+        .collect();
+    for frame in 0..24 {
+        let paintings = pools
+            .iter()
+            .map(|pool| Painting::new(pool[frame % pool.len()].clone(), square(64)))
+            .collect();
+        player.paint(paintings);
+    }
+    assert_eq!(player.imports_made(), 32);
+}
+
+/// While another video goes on, so that the window never is without one.
+#[test]
+fn frees_the_buffers_of_a_closed_video() {
+    let mut player = Player::new(64);
+    let open = player.frame(0, 64, 64, VideoColor::Bt709Full, |_, _| 255, gray);
+    for key in 1..=8 {
+        let closed = player.frame(key, 64, 64, VideoColor::Bt709Full, |_, _| 255, gray);
+        player.paint(vec![
+            Painting::new(open.clone(), square(64)),
+            Painting::new(closed, square(64)),
+        ]);
+    }
+    assert_eq!(player.cached_imports(), 9);
+    std::thread::sleep(Duration::from_millis(1100));
+    player.show(open, square(64), None);
+    assert_eq!(player.cached_imports(), 1);
+    assert_eq!(player.imports_made(), 9, "the open video keeps its buffer");
 }
 
 /// Buffers come back every few frames, and importing one takes time.
