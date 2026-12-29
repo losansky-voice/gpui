@@ -59,3 +59,12 @@ gpui_visual_tests = { path = ".", features = ["test-support"] }
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 gbm = { version = "0.18.0", default-features = false }
 gpui_renderer_wgpu = { workspace = true, features = ["headless-renderer"] }
+
+# On Windows it allocates them with Direct3D.
+[target.'cfg(target_os = "windows")'.dev-dependencies]
+gpui_renderer_d3d11 = { workspace = true, features = ["headless-renderer"] }
+windows = { workspace = true, features = [
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi_Common",
+] }

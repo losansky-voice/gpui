@@ -1425,3 +1425,96 @@ float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Targe
     color.a *= input.opacity * saturate(0.5 - distance);
     return color;
 }
+
+/*
+**
+**              Surfaces
+**
+*/
+
+struct Surface {
+    Bounds bounds;
+    Bounds content_mask;
+    // Rows that map (y, cb, cr, 1) to red, green and blue.
+    float4 ycbcr_to_red;
+    float4 ycbcr_to_green;
+    float4 ycbcr_to_blue;
+    // The picture's size in luma pixels.
+    float2 source_size;
+    // The size of the texture, whose top left corner is the picture.
+    float2 texture_size;
+    // How many samples per axis to average for one pixel.
+    uint2 luma_taps;
+    uint2 chroma_taps;
+};
+
+struct SurfaceFragmentInput {
+    nointerpolation uint surface_id: TEXCOORD0;
+    float4 position: SV_Position;
+    float2 texture_position: POSITION;
+};
+
+StructuredBuffer<Surface> surfaces: register(t1);
+Texture2D<float2> t_chroma: register(t4);
+
+SurfaceFragmentInput surface_vertex(uint vertex_id: SV_VertexID, uint instance_id: SV_InstanceID) {
+    float2 unit_vertex = float2(float(vertex_id & 1u), 0.5 * float(vertex_id & 2u));
+    uint surface_id = batch_start_index + instance_id;
+    Surface surface = surfaces[surface_id];
+    ClippedVertex vertex = clip_to_mask(unit_vertex, surface.bounds, surface.content_mask);
+
+    SurfaceFragmentInput output;
+    output.position = to_device_position_impl(vertex.position);
+    output.texture_position = vertex.unit_vertex;
+    output.surface_id = surface_id;
+    return output;
+}
+
+// Offset of a sample from the pixel's center, in pixels, when `taps` samples cover the pixel.
+float2 tap_offset(uint2 index, uint2 taps) {
+    return (float2(index) + 0.5) / float2(taps) - 0.5;
+}
+
+float4 surface_fragment(SurfaceFragmentInput input): SV_Target {
+    Surface surface = surfaces[input.surface_id];
+    // Positions are in luma pixels. Averaging all source pixels under the drawn pixel keeps
+    // fine detail, such as text, from flickering when the video is shrunk.
+    float2 center = input.texture_position * surface.source_size;
+    float2 footprint = surface.source_size / surface.bounds.size;
+
+    // Samples stay on the texels of the picture, because the texture may go on beyond it.
+    float2 last_luma = surface.source_size - 0.5;
+    float luma = 0.0;
+    [loop]
+    for (uint luma_y = 0u; luma_y < surface.luma_taps.y; luma_y += 1u) {
+        [loop]
+        for (uint luma_x = 0u; luma_x < surface.luma_taps.x; luma_x += 1u) {
+            float2 position = center + tap_offset(uint2(luma_x, luma_y), surface.luma_taps) * footprint;
+            position = clamp(position, 0.5, last_luma);
+            luma += t_sprite.SampleLevel(s_sprite, position / surface.texture_size, 0.0).r;
+        }
+    }
+    luma /= float(surface.luma_taps.x * surface.luma_taps.y);
+
+    // A chroma texel covers two luma pixels per axis. With an odd size, the last one covers a
+    // pixel beyond the picture.
+    float2 last_chroma = 2.0 * ceil(surface.source_size / 2.0) - 1.0;
+    float2 chroma = float2(0.0, 0.0);
+    [loop]
+    for (uint chroma_y = 0u; chroma_y < surface.chroma_taps.y; chroma_y += 1u) {
+        [loop]
+        for (uint chroma_x = 0u; chroma_x < surface.chroma_taps.x; chroma_x += 1u) {
+            float2 position = center + tap_offset(uint2(chroma_x, chroma_y), surface.chroma_taps) * footprint;
+            position = clamp(position, 1.0, last_chroma);
+            chroma += t_chroma.SampleLevel(s_sprite, position / surface.texture_size, 0.0).rg;
+        }
+    }
+    chroma /= float(surface.chroma_taps.x * surface.chroma_taps.y);
+
+    float4 ycbcr = float4(luma, chroma, 1.0);
+    float3 rgb = float3(
+        dot(surface.ycbcr_to_red, ycbcr),
+        dot(surface.ycbcr_to_green, ycbcr),
+        dot(surface.ycbcr_to_blue, ycbcr));
+    return float4(saturate(rgb), 1.0);
+}

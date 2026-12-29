@@ -5923,7 +5923,7 @@ impl Window {
     ) {
         self.invalidator.debug_assert_paint();
 
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
         {
             let bounds = self.snap_bounds(bounds);
             let content_mask = self.snapped_content_mask();
@@ -5937,7 +5937,7 @@ impl Window {
         }
         // Without a `VideoSource` variant there is no surface to call this with. Adding one makes
         // this match fail to compile until the platform draws it.
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         {
             _ = (bounds, keep_alive);
             match surface.source {}

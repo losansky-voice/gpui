@@ -2648,11 +2648,13 @@ dependencies = [
  "gbm",
  "gpui",
  "gpui_platform",
+ "gpui_renderer_d3d11",
  "gpui_renderer_wgpu",
  "gpui_visual_tests",
  "image",
  "serde",
  "serde_json",
+ "windows",
 ]
 
 [[package]]

@@ -1541,12 +1541,11 @@ impl PlatformWindow for WindowsWindow {
     }
 
     fn video_adapter(&self) -> VideoAdapter {
-        VideoAdapter::default()
+        self.state.renderer.borrow().video_adapter()
     }
 
-    // No `VideoSource` exists for this platform, so no video can fail.
     fn take_video_error(&self) -> Option<String> {
-        None
+        self.state.renderer.borrow_mut().take_video_error()
     }
 
     fn gpu_specs(&self) -> Option<GpuSpecs> {

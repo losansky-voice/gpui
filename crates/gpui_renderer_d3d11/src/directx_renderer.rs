@@ -10,9 +10,10 @@ use std::{
 
 use anyhow::{Context, Result};
 use gpui::{
-    AtlasTextureId, DevicePixels, GpuSpecs, MonochromeSprite, PaintSurface, PaintedPath, PathCurve,
-    PathPaint, PathTile, PlatformAtlas, PolychromeSprite, PrimitiveBatch, Quad, Scene, Shadow,
-    Size, SubpixelSprite, Underline, WindowBackgroundAppearance, quad_depth, quad_depth_scale,
+    AtlasTextureId, DevicePixels, GpuSpecs, MonochromeSprite, PaintedPath, PathCurve, PathPaint,
+    PathTile, PlatformAtlas, PolychromeSprite, PrimitiveBatch, Quad, Scene, Shadow, Size,
+    SubpixelSprite, Underline, VideoAdapter, WindowBackgroundAppearance, quad_depth,
+    quad_depth_scale,
 };
 use gpui_util::ResultExt;
 #[cfg(any(test, feature = "headless-renderer"))]
@@ -69,6 +70,7 @@ use crate::FontRenderingParams;
 use crate::directx_atlas::DirectXAtlas;
 use crate::directx_devices::{DirectXDevices, try_to_recover_from_device_lost};
 use crate::directx_renderer::shader_resources::{ShaderModule, ShaderStage, shader_bytes};
+use crate::shared_textures::{SharedTextures, SurfaceParams, VideoFrame};
 
 const RENDER_TARGET_FORMAT: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
 const MAX_INSTANCE_BUFFER_SIZE: usize = 256 * 1024 * 1024;
@@ -107,6 +109,7 @@ pub struct D3D11Renderer {
     globals: DirectXGlobalElements,
     pipelines: DirectXRenderPipelines,
     direct_composition: Option<DirectComposition>,
+    video: SharedTextures,
     font_rendering_params: FontRenderingParams,
     invalidate_devices: Arc<AtomicBool>,
 
@@ -159,6 +162,7 @@ struct DirectXRenderPipelines {
     mono_sprites: PipelineState<MonochromeSprite>,
     subpixel_sprites: PipelineState<SubpixelSprite>,
     poly_sprites: PipelineState<PolychromeSprite>,
+    surfaces: PipelineState<SurfaceParams>,
 }
 
 struct DirectXGlobalElements {
@@ -288,6 +292,7 @@ impl D3D11Renderer {
         let pipelines = DirectXRenderPipelines::new(&devices.device)
             .context("Creating DirectX render pipelines")?;
         let direct_composition = create_direct_composition(&devices, &resources, target)?;
+        let video = SharedTextures::new(&devices.device, &devices.adapter);
 
         Ok(Self {
             target,
@@ -297,6 +302,7 @@ impl D3D11Renderer {
             globals,
             pipelines,
             direct_composition,
+            video,
             font_rendering_params,
             invalidate_devices,
             width: 1,
@@ -460,6 +466,7 @@ impl D3D11Renderer {
             .context("Creating DirectXRenderPipelines")?;
 
         let direct_composition = create_direct_composition(&devices, &resources, target)?;
+        let video = SharedTextures::new(&devices.device, &devices.adapter);
 
         self.atlas
             .handle_device_lost(&devices.device, &devices.device_context);
@@ -475,6 +482,7 @@ impl D3D11Renderer {
         self.globals = globals;
         self.pipelines = pipelines;
         self.direct_composition = direct_composition;
+        self.video = video;
         self.skip_draws = true;
         Ok(())
     }
@@ -500,9 +508,17 @@ impl D3D11Renderer {
     /// [`render_to_image`](Self::render_to_image) (which reads the target back
     /// instead), so the two cannot drift.
     pub(crate) fn render(&mut self, scene: &Scene, clear_color: [f32; 4]) -> Result<()> {
+        let video = self.video.prepare(scene);
+        let result = self.encode(scene, clear_color, &video);
+        // Also after an error, so that the decoders get their textures back.
+        self.video.finish(video);
+        result
+    }
+
+    fn encode(&mut self, scene: &Scene, clear_color: [f32; 4], video: &VideoFrame) -> Result<()> {
         let depth_scale = quad_depth_scale(scene.quads.len());
         self.pre_draw(&clear_color, depth_scale)?;
-        self.upload_scene_buffers(scene)?;
+        self.upload_scene_buffers(scene, video)?;
 
         let annotation = self
             .devices
@@ -560,7 +576,7 @@ impl D3D11Renderer {
                 PrimitiveBatch::PolychromeSprites { texture_id, range } => {
                     self.draw_polychrome_sprites(texture_id, range.start, range.len())
                 }
-                PrimitiveBatch::Surfaces(range) => self.draw_surfaces(&scene.surfaces[range]),
+                PrimitiveBatch::Surfaces(range) => self.draw_surfaces(range, video),
                 // Native views are only composited on macOS.
                 PrimitiveBatch::NativeViews(_) => Ok(()),
             }
@@ -753,7 +769,7 @@ impl D3D11Renderer {
         Ok(())
     }
 
-    fn upload_scene_buffers(&mut self, scene: &Scene) -> Result<()> {
+    fn upload_scene_buffers(&mut self, scene: &Scene, video: &VideoFrame) -> Result<()> {
         let devices = self.devices.as_ref().context("devices missing")?;
 
         if !scene.shadows.is_empty() {
@@ -834,6 +850,14 @@ impl D3D11Renderer {
                 &devices.device,
                 &devices.device_context,
                 &scene.polychrome_sprites,
+            )?;
+        }
+
+        if !video.params.is_empty() {
+            self.pipelines.surfaces.update_buffer(
+                &devices.device,
+                &devices.device_context,
+                &video.params,
             )?;
         }
 
@@ -982,11 +1006,55 @@ impl D3D11Renderer {
         )
     }
 
-    fn draw_surfaces(&mut self, surfaces: &[PaintSurface]) -> Result<()> {
-        if surfaces.is_empty() {
-            return Ok(());
+    fn draw_surfaces(&mut self, range: Range<usize>, video: &VideoFrame) -> Result<()> {
+        /// The slot of `t_chroma` in `shaders.hlsl`.
+        const CHROMA_SLOT: u32 = 4;
+
+        let devices = self.devices.as_ref().context("devices missing")?;
+        for index in range {
+            let Some(planes) = &video.planes[index] else {
+                continue;
+            };
+            let bind_chroma = |view: &Option<ID3D11ShaderResourceView>| {
+                // SAFETY: The slice is valid for the duration of the call.
+                unsafe {
+                    devices
+                        .device_context
+                        .PSSetShaderResources(CHROMA_SLOT, Some(slice::from_ref(view)))
+                };
+            };
+            bind_chroma(&planes.chroma);
+            let drawn = self.pipelines.surfaces.draw_range_with_texture(
+                &devices.device_context,
+                slice::from_ref(&planes.luma),
+                self.globals
+                    .batch_params_buffer
+                    .as_ref()
+                    .context("batch params buffer missing")?,
+                slice::from_ref(&self.globals.sampler),
+                index as u32,
+                1,
+            );
+            // The decoder writes to the texture next, which it must not find bound.
+            bind_chroma(&None);
+            drawn?;
         }
         Ok(())
+    }
+
+    /// The GPU that video has to be decoded on to be drawn by this renderer.
+    pub fn video_adapter(&self) -> VideoAdapter {
+        self.video.adapter()
+    }
+
+    /// Takes the reason the last video frame that couldn't be drawn failed.
+    pub fn take_video_error(&mut self) -> Option<String> {
+        self.video.take_error()
+    }
+
+    #[cfg(any(test, feature = "headless-renderer"))]
+    pub(crate) fn video(&self) -> &SharedTextures {
+        &self.video
     }
 
     /// Returns the specifications of the GPU used by this renderer.
@@ -1155,6 +1223,13 @@ impl DirectXRenderPipelines {
             16,
             create_blend_state(device)?,
         )?;
+        let surfaces = PipelineState::new(
+            device,
+            "surface_pipeline",
+            ShaderModule::Surface,
+            4,
+            create_blend_state(device)?,
+        )?;
         let opaque_quad_pipeline = OpaqueQuadPipeline::new(device)?;
 
         Ok(Self {
@@ -1168,6 +1243,7 @@ impl DirectXRenderPipelines {
             mono_sprites,
             subpixel_sprites,
             poly_sprites,
+            surfaces,
         })
     }
 }
@@ -1932,6 +2008,7 @@ pub(crate) mod shader_resources {
         MonochromeSprite,
         SubpixelSprite,
         PolychromeSprite,
+        Surface,
     }
 
     #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -1976,6 +2053,8 @@ pub(crate) mod shader_resources {
             (ShaderModule::PolychromeSprite, ShaderStage::Fragment) => {
                 compiled_shader!("polychrome_sprite_ps")
             }
+            (ShaderModule::Surface, ShaderStage::Vertex) => compiled_shader!("surface_vs"),
+            (ShaderModule::Surface, ShaderStage::Fragment) => compiled_shader!("surface_ps"),
         };
         // The build script emits empty placeholders when it cannot run fxc.exe.
         anyhow::ensure!(

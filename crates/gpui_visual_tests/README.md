@@ -109,9 +109,10 @@ On a failure, the images and a difference image are written under `target/tmp/vi
 they don't cover draw with the tofu font described below. `tests/compare.rs` tests
 `compare_scenes`'s comparison on small generated images.
 
-`tests/video_surface.rs` paints video frames from GPU memory. It runs on Linux only, and fails
-without a GPU that has a Vulkan driver and a DRM render node, so CI only compiles it. Run it
-locally with `cargo test -p gpui_visual_tests --test video_surface`.
+`tests/video_surface.rs` paints video frames from GPU memory, on Linux and Windows. On Linux it
+fails without a GPU that has a Vulkan driver and a DRM render node, so CI only compiles it there.
+On Windows, Direct3D's software adapter is enough. Run it locally with
+`cargo test -p gpui_visual_tests --test video_surface`.
 
 ## Fonts
 

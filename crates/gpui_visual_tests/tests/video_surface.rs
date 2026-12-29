@@ -1,27 +1,29 @@
-//! Paints NV12 DMABufs with [`Window::paint_video`] and checks the pixels of the window.
+//! Paints NV12 frames in GPU memory with [`Window::paint_video`] and checks the window's pixels.
 //!
-//! These tests need a GPU with a Vulkan driver and a DRM render node, and fail without one.
-#![cfg(target_os = "linux")]
+//! On Linux these tests need a GPU with a Vulkan driver and a DRM render node, and fail without
+//! one. On Windows, Direct3D's software adapter is enough.
+#![cfg(any(target_os = "linux", target_os = "windows"))]
+
+/// Allocates the frames and names the renderer that draws them.
+#[cfg_attr(target_os = "linux", path = "video_surface/linux.rs")]
+#[cfg_attr(target_os = "windows", path = "video_surface/windows.rs")]
+mod platform;
 
 use std::{
     any::Any,
     cell::RefCell,
-    fs::File,
-    os::fd::OwnedFd,
-    path::PathBuf,
     rc::Rc,
     sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc},
     time::Duration,
 };
 
-use gbm::{BufferObjectFlags, Format, Modifier};
 use gpui::{
     AnyWindowHandle, AppContext as _, BgraImage, Bounds, ContentMask, Context, DevicePixels,
     Entity, IntoElement, PaintSurface, Pixels, PlatformAtlas, PlatformHeadlessRenderer, Render,
-    ScaledPixels, Scene, Size, Styled as _, TestAppContext, VideoAdapter, VideoColor, VideoSource,
-    VideoSurface, Window, canvas, fill, point, px, rgb, size,
+    ScaledPixels, Scene, Size, Styled as _, TestAppContext, VideoAdapter, VideoColor, VideoSurface,
+    Window, canvas, fill, point, px, rgb, size,
 };
-use gpui_renderer_wgpu::WgpuHeadlessRenderer;
+use platform::Renderer;
 
 const BACKGROUND: u32 = 0x0000ff;
 const WHITE: [u8; 3] = [255, 255, 255];
@@ -78,24 +80,18 @@ fn respects_the_content_mask() {
 fn failed_import_is_reported() {
     let mut player = Player::new(64);
     let good = player.frame(1, 64, 64, VideoColor::Bt709Full, |_, _| 255, gray);
-    let VideoSource::Dmabuf { fd, planes, .. } = &good.source;
     let bad = Arc::new(VideoSurface {
         width: 64,
         height: 64,
         color: VideoColor::Bt709Full,
-        source: VideoSource::Dmabuf {
-            key: 2,
-            fd: fd.clone(),
-            modifier: Modifier::Invalid.into(),
-            planes: *planes,
-        },
+        source: platform::unusable(&good.source, 2),
     });
 
     let image = player.show(bad, square(64), None);
     assert_pixels(&image, 0..64, BLUE, 0);
     let error = player.take_error().expect("the failed import is reported");
-    let render_node = player.adapter().render_node.expect("a render node");
-    for part in ["another GPU", &*render_node.to_string_lossy()] {
+    let gpu = platform::gpu_name(&player.adapter());
+    for part in ["another GPU", &gpu] {
         assert!(error.contains(part), "{part:?} is missing in: {error}");
     }
     assert_eq!(player.take_error(), None, "an error is reported once");
@@ -171,23 +167,12 @@ fn imports_a_buffer_once() {
         let image = player.show(frame.clone(), square(64), None);
         assert_pixels(&image, 0..64, WHITE, 1);
     }
-    let VideoSource::Dmabuf {
-        fd,
-        modifier,
-        planes,
-        ..
-    } = &frame.source;
-    // Decoders may export a new file descriptor of the same buffer for every frame.
+    // Decoders may export a new handle of the same buffer for every frame.
     let exported_again = Arc::new(VideoSurface {
         width: 64,
         height: 64,
         color: VideoColor::Bt709Full,
-        source: VideoSource::Dmabuf {
-            key: 1,
-            fd: Arc::new(fd.try_clone().expect("duplicating the file descriptor")),
-            modifier: *modifier,
-            planes: *planes,
-        },
+        source: platform::exported_again(&frame.source),
     });
     let image = player.show(exported_again, square(64), None);
     assert_pixels(&image, 0..64, WHITE, 1);
@@ -207,32 +192,21 @@ fn shows_another_buffer_under_an_old_key() {
     assert_eq!(player.cached_imports(), 1, "the old buffer is let go");
 }
 
-/// Both pictures are in one buffer, so that only their layout tells them apart.
+/// Both pictures are in one buffer, so that only their size tells them apart.
 #[test]
 fn shows_another_size_under_an_old_key() {
     let mut player = Player::new(64);
     let white_above_black = |_, y| if y < 32 { 255 } else { 0 };
     let whole = player.frame(1, 64, 64, VideoColor::Bt709Full, white_above_black, gray);
-    let VideoSource::Dmabuf {
-        fd,
-        modifier,
-        planes: [(_, stride), chroma],
-        ..
-    } = &whole.source;
-    let lower_half = Arc::new(VideoSurface {
+    let upper_half = Arc::new(VideoSurface {
         width: 64,
         height: 32,
         color: VideoColor::Bt709Full,
-        source: VideoSource::Dmabuf {
-            key: 1,
-            fd: fd.clone(),
-            modifier: *modifier,
-            planes: [(stride * 32, *stride), *chroma],
-        },
+        source: platform::exported_again(&whole.source),
     });
     player.show(whole, square(64), None);
-    let image = player.show(lower_half, square(64), None);
-    assert_pixels(&image, 0..64, BLACK, 1);
+    let image = player.show(upper_half, square(64), None);
+    assert_pixels(&image, 0..64, WHITE, 1);
 }
 
 #[test]
@@ -301,8 +275,13 @@ fn releases_the_frame_after_its_window_closed() {
         _queue,
         ..
     } = player;
-    drop((view, cx, renderer));
     assert_eq!(dropped.try_recv(), Err(mpsc::TryRecvError::Empty));
+    drop((view, cx, renderer));
+    // Direct3D waits for the GPU when the renderer goes, so the frame may be released by now.
+    match dropped.try_recv() {
+        Ok(()) if cfg!(target_os = "windows") => return,
+        not_yet => assert_eq!(not_yet, Err(mpsc::TryRecvError::Empty)),
+    }
     dropped
         .recv_timeout(Duration::from_secs(30))
         .expect("the frame is released once it is drawn");
@@ -384,7 +363,7 @@ impl Player {
         static QUEUE: Mutex<()> = Mutex::new(());
         let queue = QUEUE.lock().unwrap_or_else(PoisonError::into_inner);
         let renderer = SharedRenderer(Rc::new(RefCell::new(
-            WgpuHeadlessRenderer::new().expect("these tests need a GPU"),
+            Renderer::new().expect("these tests need a GPU"),
         )));
         let cx = TestAppContext::builder()
             .with_renderer_factory({
@@ -425,21 +404,11 @@ impl Player {
         luma: impl Fn(usize, usize) -> u8,
         chroma: impl Fn(usize) -> [u8; 2],
     ) -> Arc<VideoSurface> {
-        let render_node = self
-            .adapter()
-            .render_node
-            .expect("these tests need a GPU with a DRM render node; a software renderer has none");
-        let (fd, stride) = nv12_buffer(render_node, width, height, luma, chroma);
         Arc::new(VideoSurface {
             width: width as u32,
             height: height as u32,
             color,
-            source: VideoSource::Dmabuf {
-                key,
-                fd: Arc::new(fd),
-                modifier: Modifier::Linear.into(),
-                planes: [(0, stride), (stride * height as u64, stride)],
-            },
+            source: platform::frame(&self.adapter(), key, width, height, luma, chroma),
         })
     }
 
@@ -536,7 +505,7 @@ impl Render for PlayerView {
 
 /// Lets a test look into the renderer that its window draws with.
 #[derive(Clone)]
-struct SharedRenderer(Rc<RefCell<WgpuHeadlessRenderer>>);
+struct SharedRenderer(Rc<RefCell<Renderer>>);
 
 impl PlatformHeadlessRenderer for SharedRenderer {
     fn render_scene_to_image(
@@ -562,49 +531,6 @@ impl PlatformHeadlessRenderer for SharedRenderer {
     fn take_video_error(&mut self) -> Option<String> {
         self.0.borrow_mut().take_video_error()
     }
-}
-
-/// Allocates a linear buffer that holds a luma plane followed by a chroma plane, and returns it
-/// with its stride. GBM drivers don't agree on NV12, so the buffer is a taller single-channel one.
-fn nv12_buffer(
-    render_node: PathBuf,
-    width: usize,
-    height: usize,
-    luma: impl Fn(usize, usize) -> u8,
-    chroma: impl Fn(usize) -> [u8; 2],
-) -> (OwnedFd, u64) {
-    let node = File::options()
-        .read(true)
-        .write(true)
-        .open(&render_node)
-        .unwrap_or_else(|error| panic!("opening {}: {error}", render_node.display()));
-    let device = gbm::Device::new(node).expect("creating a GBM device");
-    let row = width.next_multiple_of(2);
-    let rows = height + height.div_ceil(2);
-    let mut buffer = device
-        .create_buffer_object::<()>(
-            row as u32,
-            rows as u32,
-            Format::R8,
-            BufferObjectFlags::LINEAR,
-        )
-        .expect("allocating a linear GBM buffer");
-    buffer
-        .map_mut(0, 0, row as u32, rows as u32, |mapped| {
-            let stride = mapped.stride() as usize;
-            for (y, line) in mapped.buffer_mut().chunks_mut(stride).enumerate() {
-                for (x, byte) in line[..row].iter_mut().enumerate() {
-                    *byte = if y < height {
-                        luma(x, y)
-                    } else {
-                        chroma(x / 2)[x % 2]
-                    };
-                }
-            }
-        })
-        .expect("mapping the GBM buffer");
-    let fd = buffer.fd().expect("exporting the GBM buffer");
-    (fd, u64::from(buffer.stride()))
 }
 
 fn square(side: u16) -> Bounds<Pixels> {

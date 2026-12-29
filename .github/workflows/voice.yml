@@ -36,9 +36,14 @@ jobs:
       # Includes validating the shaders. Mesa's software renderer stands in for a GPU.
       - if: runner.os == 'Linux'
         run: cargo test --locked -p gpui_renderer_wgpu --lib
-      - name: Compile the video tests (NOT RUN, they need a GPU with a DRM render node)
+      # Direct3D's software renderer stands in for a GPU on Windows.
+      - if: runner.os == 'Windows'
+        run: cargo test --locked -p gpui_visual_tests --test video_surface
+      - if: runner.os != 'Windows'
+        name: Compile the video tests (NOT RUN, on Linux they need a GPU with a DRM render node)
         run: cargo test --locked -p gpui_visual_tests --test video_surface --no-run
-      - name: Say what was not tested
+      - if: runner.os != 'Windows'
+        name: Say what was not tested
         shell: bash
         run: echo "::warning::tests/video_surface.rs was only compiled. Hosted runners have no GPU, so run it on a Linux machine that has one."
 

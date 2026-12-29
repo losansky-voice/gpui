@@ -342,6 +342,8 @@ pub use text_system::{
 };
 pub use transformation::{Easing, TimedTransformation, Transformation, TransformationMatrix};
 pub use util::{FutureExt, Timeout};
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+pub use video::VideoSampling;
 pub use video::{VideoAdapter, VideoColor, VideoSource, VideoSurface};
 #[doc(hidden)]
 pub use view::ViewElement;

@@ -33,6 +33,16 @@ impl D3D11HeadlessRenderer {
         })
     }
 
+    /// How many textures of video frames are open.
+    pub fn cached_video_imports(&self) -> usize {
+        self.renderer.video().cached_imports()
+    }
+
+    /// How many textures of video frames were opened so far.
+    pub fn video_imports_made(&self) -> usize {
+        self.renderer.video().imports_made()
+    }
+
     fn render(&mut self, scene: &Scene, size: Size<DevicePixels>) -> Result<()> {
         anyhow::ensure!(
             size.width.0 > 0
@@ -87,6 +97,14 @@ impl gpui::PlatformHeadlessRenderer for D3D11HeadlessRenderer {
 
     fn sprite_atlas(&self) -> Rc<dyn PlatformAtlas> {
         self.renderer.sprite_atlas()
+    }
+
+    fn video_adapter(&self) -> gpui::VideoAdapter {
+        self.renderer.video_adapter()
+    }
+
+    fn take_video_error(&mut self) -> Option<String> {
+        self.renderer.take_video_error()
     }
 
     #[cfg(feature = "bench-support")]

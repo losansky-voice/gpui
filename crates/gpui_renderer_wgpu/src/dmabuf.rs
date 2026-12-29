@@ -16,7 +16,7 @@ use crate::wgpu_renderer::PodBounds;
 use anyhow::{Context as _, Result};
 use ash::{ext, khr, vk};
 use bytemuck::{Pod, Zeroable};
-use gpui::{PaintSurface, Scene, VideoAdapter, VideoColor, VideoSource, VideoSurface};
+use gpui::{PaintSurface, Scene, VideoAdapter, VideoSampling, VideoSource, VideoSurface};
 use parking_lot::Mutex;
 use std::any::Any;
 use std::ffi::CStr;
@@ -34,9 +34,6 @@ const KEEP_IMPORT: Duration = Duration::from_secs(1);
 /// The most buffers that stay imported. Only protects the memory from a caller that brings a new
 /// buffer for every frame: H.264 pools have up to 16 pictures plus a few, and most far fewer.
 const MAX_IMPORTS: usize = 64;
-
-/// The most samples per axis that shrinking averages for one pixel.
-const MAX_TAPS: u32 = 8;
 
 /// How long to block for a decoder whose fences can't be waited for on the GPU.
 const WRITE_TIMEOUT: Duration = Duration::from_millis(500);
@@ -65,48 +62,22 @@ pub(crate) struct SurfaceParams {
 impl SurfaceParams {
     fn new(surface: &PaintSurface) -> Self {
         let bounds = PodBounds::from(surface.bounds);
-        let source_size = [surface.video.width as f32, surface.video.height as f32];
-        let [luma_taps, chroma_taps] = [1., 2.].map(|subsampling| {
-            [0, 1].map(|axis| taps(source_size[axis] / subsampling / bounds.size[axis]))
-        });
+        let VideoSampling {
+            ycbcr_to_rgb,
+            source_size,
+            luma_taps,
+            chroma_taps,
+        } = VideoSampling::new(&surface.video, bounds.size);
         Self {
             bounds,
             content_mask: surface.content_mask.bounds.into(),
-            ycbcr_to_rgb: ycbcr_to_rgb(surface.video.color),
+            ycbcr_to_rgb,
             source_size,
             luma_taps,
             chroma_taps,
             pad: [0; 2],
         }
     }
-}
-
-/// How many samples cover `texels` texels along one axis. The slack keeps rounding from
-/// softening a frame that is drawn at its own size.
-fn taps(texels: f32) -> u32 {
-    ((texels - 0.01).ceil() as u32).clamp(1, MAX_TAPS)
-}
-
-fn ycbcr_to_rgb(color: VideoColor) -> [[f32; 4]; 3] {
-    // The luma weights of red and blue in BT.709.
-    let (red, blue) = (0.2126, 0.0722);
-    let green = 1. - red - blue;
-    let (luma_scale, luma_zero, chroma_scale) = match color {
-        VideoColor::Bt709Limited => (255. / 219., 16. / 255., 255. / 224.),
-        VideoColor::Bt709Full => (1., 0., 1.),
-    };
-    let chroma_zero = 128. / 255.;
-    let row = |cb: f32, cr: f32| {
-        let (cb, cr) = (cb * chroma_scale, cr * chroma_scale);
-        let constant = -luma_scale * luma_zero - (cb + cr) * chroma_zero;
-        [luma_scale, cb, cr, constant]
-    };
-    let (cb_to_blue, cr_to_red) = (2. * (1. - blue), 2. * (1. - red));
-    [
-        row(0., cr_to_red),
-        row(-cb_to_blue * blue / green, -cr_to_red * red / green),
-        row(cb_to_blue, 0.),
-    ]
 }
 
 /// Requests a device like [`wgpu::Adapter::request_device`], and on Vulkan enables those of

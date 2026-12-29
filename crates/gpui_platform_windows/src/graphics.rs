@@ -1,7 +1,9 @@
 use std::rc::Rc;
 
 use anyhow::Result;
-use gpui::{DevicePixels, GpuSpecs, PlatformAtlas, Scene, Size, WindowBackgroundAppearance};
+use gpui::{
+    DevicePixels, GpuSpecs, PlatformAtlas, Scene, Size, VideoAdapter, WindowBackgroundAppearance,
+};
 use windows::Win32::Foundation::HWND;
 
 pub(crate) const WINDOWING_REQUIRES_D3D11: &str = "Windows windowing requires the `d3d11` feature";
@@ -133,6 +135,24 @@ impl GraphicsRenderer {
             Self::D3D11(ref renderer) => renderer.sprite_atlas(),
             #[cfg(test)]
             Self::Unrendered => Rc::new(gpui::HeadlessAtlas::default()),
+        }
+    }
+
+    pub(crate) fn video_adapter(&self) -> VideoAdapter {
+        match *self {
+            #[cfg(feature = "d3d11")]
+            Self::D3D11(ref renderer) => renderer.video_adapter(),
+            #[cfg(test)]
+            Self::Unrendered => VideoAdapter::default(),
+        }
+    }
+
+    pub(crate) fn take_video_error(&mut self) -> Option<String> {
+        match *self {
+            #[cfg(feature = "d3d11")]
+            Self::D3D11(ref mut renderer) => renderer.take_video_error(),
+            #[cfg(test)]
+            Self::Unrendered => None,
         }
     }
 
