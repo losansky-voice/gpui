@@ -1562,6 +1562,7 @@ struct SurfaceParams {
     opacity: f32,
     pad: u32,
     corner_radii: Corners,
+    visible_bounds: Bounds,
 }
 
 @group(1) @binding(0) var<uniform> surface_locals: SurfaceParams;
@@ -1627,7 +1628,7 @@ fn fs_surface(input: SurfaceVarying) -> @location(0) vec4<f32> {
         dot(surface_locals.ycbcr_to_green, ycbcr),
         dot(surface_locals.ycbcr_to_blue, ycbcr),
     );
-    let distance = quad_sdf(input.position.xy, surface_locals.bounds, surface_locals.corner_radii);
+    let distance = quad_sdf(input.position.xy, surface_locals.visible_bounds, surface_locals.corner_radii);
     // Straight edges lie on whole pixels, so only corners need smoothing.
     return blend_color(vec4<f32>(saturate(rgb), 1.0), surface_locals.opacity * saturate(0.5 - distance));
 }

@@ -5987,8 +5987,9 @@ impl Window {
         });
     }
 
-    /// Paints a video frame that is already in GPU memory, stretched to `bounds`, into the scene
-    /// for the next frame at the current z-index. `corner_radii` cuts its corners round.
+    /// Paints a video frame that is already in GPU memory, stretched to `picture_bounds`, into the
+    /// scene for the next frame at the current z-index. Only what lies in `bounds` is shown, with
+    /// its corners rounded by `corner_radii`.
     ///
     /// `keep_alive` stops the frame's owner, such as a decoder, from reusing the memory. It is
     /// dropped, possibly on another thread, once a newer frame has replaced this one and the GPU
@@ -6001,6 +6002,7 @@ impl Window {
     pub fn paint_video(
         &mut self,
         bounds: Bounds<Pixels>,
+        picture_bounds: Bounds<Pixels>,
         corner_radii: Corners<Pixels>,
         surface: Arc<VideoSurface>,
         keep_alive: Arc<dyn Any + Send + Sync>,
@@ -6009,14 +6011,19 @@ impl Window {
 
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         {
-            let bounds = self.snap_bounds(bounds);
+            let picture_bounds = self.snap_bounds(picture_bounds);
+            let visible_bounds = self.snap_bounds(bounds).intersect(&picture_bounds);
             let content_mask = self.snapped_content_mask();
+            let content_mask = content_mask.intersect(&ContentMask {
+                bounds: visible_bounds,
+            });
             let corner_radii = corner_radii.scale(self.scale_factor());
             let opacity = self.element_opacity();
             self.rendered_frame.insert_primitive(crate::PaintSurface {
                 order: 0,
-                bounds,
+                bounds: picture_bounds,
                 content_mask,
+                visible_bounds,
                 corner_radii,
                 opacity,
                 video: surface,
@@ -6027,7 +6034,7 @@ impl Window {
         // this match fail to compile until the platform draws it.
         #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         {
-            _ = (bounds, corner_radii, keep_alive);
+            _ = (bounds, picture_bounds, corner_radii, keep_alive);
             match surface.source {}
         }
     }

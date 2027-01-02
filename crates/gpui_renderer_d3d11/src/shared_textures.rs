@@ -69,6 +69,7 @@ pub(crate) struct SurfaceParams {
     chroma_taps: [u32; 2],
     /// Top left, top right, bottom right, bottom left.
     corner_radii: [f32; 4],
+    visible_bounds: [f32; 4],
     opacity: f32,
 }
 
@@ -104,6 +105,7 @@ impl SurfaceParams {
                 surface.corner_radii.bottom_left,
             ]
             .map(|radius| radius.as_f32()),
+            visible_bounds: rectangle(surface.visible_bounds),
             opacity: surface.opacity,
         }
     }

@@ -1454,6 +1454,7 @@ struct Surface {
     uint2 luma_taps;
     uint2 chroma_taps;
     Corners corner_radii;
+    Bounds visible_bounds;
     float opacity;
 };
 
@@ -1525,7 +1526,7 @@ float4 surface_fragment(SurfaceFragmentInput input): SV_Target {
         dot(surface.ycbcr_to_red, ycbcr),
         dot(surface.ycbcr_to_green, ycbcr),
         dot(surface.ycbcr_to_blue, ycbcr));
-    float distance = quad_sdf(input.position.xy, surface.bounds, surface.corner_radii);
+    float distance = quad_sdf(input.position.xy, surface.visible_bounds, surface.corner_radii);
     // Straight edges lie on whole pixels, so only corners need smoothing.
     return float4(saturate(rgb), surface.opacity * saturate(0.5 - distance));
 }

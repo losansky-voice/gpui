@@ -779,6 +779,7 @@ impl Primitive {
                 surface.content_mask = zoom.mask(surface.content_mask);
                 #[cfg(any(target_os = "linux", target_os = "windows"))]
                 {
+                    surface.visible_bounds = zoom.bounds(surface.visible_bounds);
                     surface.corner_radii = zoom.corners(surface.corner_radii);
                 }
                 Primitive::Surface(surface)
@@ -1363,6 +1364,9 @@ pub struct PaintSurface {
     pub content_mask: ContentMask<ScaledPixels>,
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     pub image_buffer: objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>,
+    /// What is shown of the picture, which fills `bounds`. Its corners are the round ones.
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    pub visible_bounds: Bounds<ScaledPixels>,
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     pub corner_radii: Corners<ScaledPixels>,
     #[cfg(any(target_os = "linux", target_os = "windows"))]

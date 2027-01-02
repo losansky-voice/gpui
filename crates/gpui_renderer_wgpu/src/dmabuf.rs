@@ -60,6 +60,7 @@ pub(crate) struct SurfaceParams {
     pad: u32,
     /// Top left, top right, bottom right, bottom left.
     corner_radii: [f32; 4],
+    visible_bounds: PodBounds,
 }
 
 impl SurfaceParams {
@@ -87,6 +88,7 @@ impl SurfaceParams {
                 surface.corner_radii.bottom_left,
             ]
             .map(|radius| radius.as_f32()),
+            visible_bounds: surface.visible_bounds.into(),
         }
     }
 }

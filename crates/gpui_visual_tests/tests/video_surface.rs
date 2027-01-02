@@ -96,6 +96,27 @@ fn rounds_the_corners() {
     }
 }
 
+/// The left half of the picture is white and the right one black.
+#[test]
+fn shows_a_part_with_corners_of_its_own() {
+    let mut player = Player::new(64);
+    let halves = |x: usize, _| if x < 32 { 255 } else { 0 };
+    let frame = player.frame(1, 64, 64, VideoColor::Bt709Full, halves, gray);
+    let middle = Bounds::new(point(px(16.), px(0.)), size(px(32.), px(64.)));
+    let image = player.paint(vec![Painting {
+        shows: Some(middle),
+        corner_radii: Corners::all(px(16.)),
+        ..Painting::new(frame, square(64))
+    }]);
+    assert_pixels(&image, 0..16, BLUE, 0);
+    assert_pixels(&image, 48..64, BLUE, 0);
+    assert_eq!(pixel(&image, 17, 1), BLUE);
+    assert_eq!(pixel(&image, 46, 62), BLUE);
+    assert_eq!(pixel(&image, 20, 32), WHITE);
+    assert_eq!(pixel(&image, 30, 1), WHITE);
+    assert_eq!(pixel(&image, 44, 32), BLACK);
+}
+
 #[test]
 fn fades_with_the_element_around_it() {
     let mut player = Player::new(64);
@@ -362,6 +383,7 @@ fn draw_slowly(player: &mut Player) -> mpsc::Receiver<()> {
             order: 0,
             bounds,
             content_mask: ContentMask { bounds },
+            visible_bounds: bounds,
             corner_radii: Corners::default(),
             opacity: 1.,
             video: video.clone(),
@@ -525,6 +547,8 @@ struct Painting {
     surface: Arc<VideoSurface>,
     keep_alive: Arc<dyn Any + Send + Sync>,
     bounds: Bounds<Pixels>,
+    /// What can be seen of it, if not all.
+    shows: Option<Bounds<Pixels>>,
     corner_radii: Corners<Pixels>,
     mask: Option<Bounds<Pixels>>,
 }
@@ -535,6 +559,7 @@ impl Painting {
             surface,
             keep_alive: Arc::new(()),
             bounds,
+            shows: None,
             corner_radii: Corners::default(),
             mask: None,
         }
@@ -557,6 +582,7 @@ impl Render for PlayerView {
                     let mask = painting.mask.map(|bounds| ContentMask { bounds });
                     window.with_content_mask(mask, |window| {
                         window.paint_video(
+                            painting.shows.unwrap_or(painting.bounds),
                             painting.bounds,
                             painting.corner_radii,
                             painting.surface,
