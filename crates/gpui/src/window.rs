@@ -5988,7 +5988,7 @@ impl Window {
     }
 
     /// Paints a video frame that is already in GPU memory, stretched to `bounds`, into the scene
-    /// for the next frame at the current z-index.
+    /// for the next frame at the current z-index. `corner_radii` cuts its corners round.
     ///
     /// `keep_alive` stops the frame's owner, such as a decoder, from reusing the memory. It is
     /// dropped, possibly on another thread, once a newer frame has replaced this one and the GPU
@@ -6001,6 +6001,7 @@ impl Window {
     pub fn paint_video(
         &mut self,
         bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
         surface: Arc<VideoSurface>,
         keep_alive: Arc<dyn Any + Send + Sync>,
     ) {
@@ -6010,10 +6011,14 @@ impl Window {
         {
             let bounds = self.snap_bounds(bounds);
             let content_mask = self.snapped_content_mask();
+            let corner_radii = corner_radii.scale(self.scale_factor());
+            let opacity = self.element_opacity();
             self.rendered_frame.insert_primitive(crate::PaintSurface {
                 order: 0,
                 bounds,
                 content_mask,
+                corner_radii,
+                opacity,
                 video: surface,
                 keep_alive,
             });
@@ -6022,7 +6027,7 @@ impl Window {
         // this match fail to compile until the platform draws it.
         #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         {
-            _ = (bounds, keep_alive);
+            _ = (bounds, corner_radii, keep_alive);
             match surface.source {}
         }
     }

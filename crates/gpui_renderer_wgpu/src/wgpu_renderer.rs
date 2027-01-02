@@ -96,7 +96,7 @@ impl From<Bounds<ScaledPixels>> for PodBounds {
 }
 
 /// Size of `SurfaceParams` in `shaders.wgsl`.
-const SURFACE_PARAMS_SIZE: u64 = 112;
+const SURFACE_PARAMS_SIZE: u64 = 128;
 #[cfg(target_os = "linux")]
 const _: () = assert!(size_of::<crate::dmabuf::SurfaceParams>() as u64 == SURFACE_PARAMS_SIZE);
 

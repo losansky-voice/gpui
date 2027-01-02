@@ -18,10 +18,10 @@ use std::{
 };
 
 use gpui::{
-    AnyWindowHandle, AppContext as _, BgraImage, Bounds, ContentMask, Context, DevicePixels,
-    Entity, IntoElement, PaintSurface, Pixels, PlatformAtlas, PlatformHeadlessRenderer, Render,
-    ScaledPixels, Scene, Size, Styled as _, TestAppContext, VideoAdapter, VideoColor, VideoSurface,
-    Window, canvas, fill, point, px, rgb, size,
+    AnyWindowHandle, AppContext as _, BgraImage, Bounds, ContentMask, Context, Corners,
+    DevicePixels, Entity, IntoElement, PaintSurface, ParentElement as _, Pixels, PlatformAtlas,
+    PlatformHeadlessRenderer, Render, ScaledPixels, Scene, Size, Styled as _, TestAppContext,
+    VideoAdapter, VideoColor, VideoSurface, Window, canvas, div, point, px, rgb, scaled, size,
 };
 use platform::Renderer;
 
@@ -74,6 +74,53 @@ fn respects_the_content_mask() {
     let image = player.show(frame, square(64), Some(left_half));
     assert_pixels(&image, 0..32, WHITE, 1);
     assert_pixels(&image, 32..64, BLUE, 0);
+}
+
+#[test]
+fn rounds_the_corners() {
+    let mut player = Player::new(64);
+    let frame = player.frame(1, 64, 64, VideoColor::Bt709Full, |_, _| 255, gray);
+    let image = player.paint(vec![Painting {
+        corner_radii: Corners {
+            top_left: px(32.),
+            ..Corners::default()
+        },
+        ..Painting::new(frame, square(64))
+    }]);
+    // The arc crosses the diagonal at 32 - 32 / sqrt(2), which is 9.4.
+    assert_eq!(pixel(&image, 0, 0), BLUE);
+    assert_eq!(pixel(&image, 7, 7), BLUE);
+    assert_eq!(pixel(&image, 11, 11), WHITE);
+    for (x, y) in [(63, 0), (0, 63), (63, 63), (32, 0), (0, 32)] {
+        assert_eq!(pixel(&image, x, y), WHITE, "pixel ({x}, {y})");
+    }
+}
+
+#[test]
+fn fades_with_the_element_around_it() {
+    let mut player = Player::new(64);
+    let frame = player.frame(1, 64, 64, VideoColor::Bt709Full, |_, _| 255, gray);
+    player.set_surroundings(0.5, 1.);
+    let image = player.show(frame, square(64), None);
+    assert_pixels(&image, 0..64, [128, 128, 255], 1);
+}
+
+/// Half as large around the middle, with its corners.
+#[test]
+fn scales_with_the_element_around_it() {
+    let mut player = Player::new(64);
+    let frame = player.frame(1, 64, 64, VideoColor::Bt709Full, |_, _| 255, gray);
+    player.set_surroundings(1., 0.5);
+    let image = player.paint(vec![Painting {
+        corner_radii: Corners::all(px(32.)),
+        ..Painting::new(frame, square(64))
+    }]);
+    assert_pixels(&image, 0..16, BLUE, 0);
+    assert_pixels(&image, 48..64, BLUE, 0);
+    assert_eq!(pixel(&image, 32, 32), WHITE);
+    assert_eq!(pixel(&image, 17, 17), BLUE);
+    assert_eq!(pixel(&image, 32, 17), WHITE);
+    assert_eq!(pixel(&image, 32, 14), BLUE);
 }
 
 #[test]
@@ -315,6 +362,8 @@ fn draw_slowly(player: &mut Player) -> mpsc::Receiver<()> {
             order: 0,
             bounds,
             content_mask: ContentMask { bounds },
+            corner_radii: Corners::default(),
+            opacity: 1.,
             video: video.clone(),
             keep_alive: keep_alive.clone(),
         });
@@ -376,6 +425,8 @@ impl Player {
             .open_headless_window(size(side, side), |_, cx| {
                 cx.new(|_| PlayerView {
                     paintings: Vec::new(),
+                    opacity: 1.,
+                    scale: 1.,
                 })
             })
             .expect("opening an offscreen window");
@@ -424,6 +475,14 @@ impl Player {
         }])
     }
 
+    /// Of the element that paints the next frames.
+    fn set_surroundings(&mut self, opacity: f32, scale: f32) {
+        self.cx.update(|cx| {
+            self.view
+                .update(cx, |view, _| (view.opacity, view.scale) = (opacity, scale))
+        });
+    }
+
     fn hide(&mut self) -> BgraImage {
         self.paint(Vec::new())
     }
@@ -466,6 +525,7 @@ struct Painting {
     surface: Arc<VideoSurface>,
     keep_alive: Arc<dyn Any + Send + Sync>,
     bounds: Bounds<Pixels>,
+    corner_radii: Corners<Pixels>,
     mask: Option<Bounds<Pixels>>,
 }
 
@@ -475,6 +535,7 @@ impl Painting {
             surface,
             keep_alive: Arc::new(()),
             bounds,
+            corner_radii: Corners::default(),
             mask: None,
         }
     }
@@ -482,24 +543,34 @@ impl Painting {
 
 struct PlayerView {
     paintings: Vec<Painting>,
+    opacity: f32,
+    scale: f32,
 }
 
 impl Render for PlayerView {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let paintings = self.paintings.clone();
-        canvas(
+        let videos = canvas(
             |_, _, _| (),
-            move |bounds, _, window, _| {
-                window.paint_quad(fill(bounds, rgb(BACKGROUND)));
+            move |_, _, window, _| {
                 for painting in paintings {
                     let mask = painting.mask.map(|bounds| ContentMask { bounds });
                     window.with_content_mask(mask, |window| {
-                        window.paint_video(painting.bounds, painting.surface, painting.keep_alive)
+                        window.paint_video(
+                            painting.bounds,
+                            painting.corner_radii,
+                            painting.surface,
+                            painting.keep_alive,
+                        )
                     });
                 }
             },
         )
-        .size_full()
+        .size_full();
+        div().size_full().bg(rgb(BACKGROUND)).child(scaled(
+            self.scale,
+            div().size_full().opacity(self.opacity).child(videos),
+        ))
     }
 }
 
@@ -536,6 +607,12 @@ impl PlatformHeadlessRenderer for SharedRenderer {
 fn square(side: u16) -> Bounds<Pixels> {
     let side = px(f32::from(side));
     Bounds::new(point(px(0.), px(0.)), size(side, side))
+}
+
+fn pixel(image: &BgraImage, x: usize, y: usize) -> [u8; 3] {
+    let width = i32::from(image.size().width) as usize;
+    let [blue, green, red, _] = image.pixels()[y * width + x];
+    [red, green, blue]
 }
 
 /// Checks every pixel in the given columns against an RGB color.

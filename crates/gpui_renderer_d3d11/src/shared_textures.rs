@@ -67,6 +67,9 @@ pub(crate) struct SurfaceParams {
     texture_size: [f32; 2],
     luma_taps: [u32; 2],
     chroma_taps: [u32; 2],
+    /// Top left, top right, bottom right, bottom left.
+    corner_radii: [f32; 4],
+    opacity: f32,
 }
 
 impl SurfaceParams {
@@ -94,6 +97,14 @@ impl SurfaceParams {
             texture_size: texture_size.map(|side| side as f32),
             luma_taps,
             chroma_taps,
+            corner_radii: [
+                surface.corner_radii.top_left,
+                surface.corner_radii.top_right,
+                surface.corner_radii.bottom_right,
+                surface.corner_radii.bottom_left,
+            ]
+            .map(|radius| radius.as_f32()),
+            opacity: surface.opacity,
         }
     }
 }

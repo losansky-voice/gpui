@@ -777,6 +777,10 @@ impl Primitive {
                 let mut surface = surface.clone();
                 surface.bounds = zoom.bounds(surface.bounds);
                 surface.content_mask = zoom.mask(surface.content_mask);
+                #[cfg(any(target_os = "linux", target_os = "windows"))]
+                {
+                    surface.corner_radii = zoom.corners(surface.corner_radii);
+                }
                 Primitive::Surface(surface)
             }
             Primitive::NativeView(native_view) => {
@@ -1359,6 +1363,10 @@ pub struct PaintSurface {
     pub content_mask: ContentMask<ScaledPixels>,
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     pub image_buffer: objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>,
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    pub corner_radii: Corners<ScaledPixels>,
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    pub opacity: f32,
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     pub video: std::sync::Arc<crate::VideoSurface>,
     /// Dropped once the GPU has drawn every frame that contains this surface.
