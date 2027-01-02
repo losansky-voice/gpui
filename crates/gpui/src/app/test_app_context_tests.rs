@@ -588,6 +588,20 @@ fn window_manager_requests_are_recorded(cx: &mut TestAppContext) {
 }
 
 #[test]
+fn a_token_of_another_program_activates_the_window() {
+    let mut cx = TestAppContext::single();
+    let mut first = cx.add_empty_window();
+    let mut second = cx.add_empty_window();
+    second.update(|window, _| window.activate_window());
+    assert_eq!(second.activation_token(), None);
+
+    first.update(|window, _| window.activate_window_with_token("from-elsewhere"));
+    first.run_until_parked();
+    assert_eq!(first.activation_token().as_deref(), Some("from-elsewhere"));
+    assert!(first.update(|window, _| window.is_window_active()));
+}
+
+#[test]
 fn platform_decides_whether_the_default_quit_mode_quits() {
     for (os, quits) in [
         (OperatingSystem::Mac, false),

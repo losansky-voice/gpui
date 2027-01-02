@@ -1,5 +1,7 @@
 mod dispatcher;
 mod display_connection;
+#[cfg(feature = "text-system")]
+mod font_files;
 mod keyboard;
 mod platform;
 #[cfg(any(feature = "wayland", feature = "x11"))]

@@ -7558,6 +7558,13 @@ impl Window {
         self.platform_window.activate();
     }
 
+    /// Like [`Self::activate_window`], for when another program was asked to show this window, such
+    /// as a second instance that hands over to this one. `token` is its `XDG_ACTIVATION_TOKEN`:
+    /// Wayland compositors give focus to whoever presents one. Elsewhere it makes no difference.
+    pub fn activate_window_with_token(&self, token: &str) {
+        self.platform_window.activate_with_token(token);
+    }
+
     /// Requests that the operating system draw attention to this window.
     pub fn request_attention(&self) {
         self.platform_window.request_attention();

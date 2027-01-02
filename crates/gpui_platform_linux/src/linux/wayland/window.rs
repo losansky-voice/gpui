@@ -805,6 +805,8 @@ impl Drop for WaylandWindow {
         let client = state.client.clone();
 
         state.renderer.take();
+        // Its callbacks keep this state alive, and screen readers would go on listing the window.
+        state.accesskit_adapter.take();
 
         // Destroy blur first, this has no dependencies.
         if let Some(blur) = &state.kde_blur {
@@ -1895,6 +1897,13 @@ impl PlatformWindow for WaylandWindow {
                 token.set_surface(&state.surface);
             }
             token.commit();
+        }
+    }
+
+    fn activate_with_token(&self, token: &str) {
+        let state = self.borrow();
+        if let Some(activation) = &state.globals.activation {
+            activation.activate(token.to_owned(), &state.surface);
         }
     }
 

@@ -123,6 +123,8 @@ impl LinuxCommon {
         let (main_sender, main_receiver) = PriorityQueueCalloopReceiver::new();
         let (power_sender, power_receiver) = calloop::channel::channel();
 
+        #[cfg(feature = "text-system")]
+        super::font_files::read_ahead();
         let text_system = Arc::new(cfg_select! {
             feature = "text-system" => LinuxTextSystem::new("IBM Plex Sans"),
             _ => LinuxTextSystem::new(),

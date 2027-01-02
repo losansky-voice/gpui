@@ -546,6 +546,12 @@ impl VisualTestContext {
         self.platform_window().title()
     }
 
+    /// Read the token the window was last activated with (see `Window#activate_window_with_token`)
+    #[track_caller]
+    pub fn activation_token(&self) -> Option<String> {
+        self.platform_window().activation_token()
+    }
+
     /// Read the document path off the window (set by `Window#set_document_path`)
     #[track_caller]
     pub fn document_path(&self) -> Option<std::path::PathBuf> {

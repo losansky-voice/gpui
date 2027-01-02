@@ -51,6 +51,10 @@ impl TestWindow {
         self.0.lock().title.clone()
     }
 
+    pub(crate) fn activation_token(&self) -> Option<String> {
+        self.0.lock().activation_token.clone()
+    }
+
     pub(crate) fn document_path(&self) -> Option<PathBuf> {
         self.0.lock().document_path.clone()
     }

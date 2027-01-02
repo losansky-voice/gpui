@@ -24,6 +24,7 @@ pub(super) struct TestWindowState {
     handle: AnyWindowHandle,
     display: Rc<dyn PlatformDisplay>,
     title: Option<String>,
+    activation_token: Option<String>,
     #[cfg(target_os = "macos")]
     edited: bool,
     #[cfg(any(target_os = "macos", test, feature = "test-support"))]
@@ -160,6 +161,7 @@ impl TestWindow {
             handle,
             sprite_atlas,
             renderer,
+            activation_token: None,
             title: params
                 .titlebar
                 .and_then(|bar| bar.title)
@@ -485,6 +487,11 @@ impl PlatformWindow for TestWindow {
                 .expect("platform dropped")
                 .prompt(msg, detail, answers),
         )
+    }
+
+    fn activate_with_token(&self, token: &str) {
+        self.0.lock().activation_token = Some(token.to_owned());
+        self.activate();
     }
 
     fn activate(&self) {
