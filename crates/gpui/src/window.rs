@@ -6013,10 +6013,12 @@ impl Window {
         {
             let picture_bounds = self.snap_bounds(picture_bounds);
             let visible_bounds = self.snap_bounds(bounds).intersect(&picture_bounds);
-            let content_mask = self.snapped_content_mask();
-            let content_mask = content_mask.intersect(&ContentMask {
-                bounds: visible_bounds,
-            });
+            let content_mask = ContentMask {
+                bounds: self
+                    .snapped_content_mask()
+                    .bounds
+                    .intersect(&visible_bounds),
+            };
             let corner_radii = corner_radii.scale(self.scale_factor());
             let opacity = self.element_opacity();
             self.rendered_frame.insert_primitive(crate::PaintSurface {
