@@ -20,6 +20,7 @@ use crate::{
     element::PathHash,
     key_dispatch::DispatchNodeId,
     scene::{OpenLayer, PaintOperation, Primitive, SpriteAnimation},
+    zoom::Zoom,
 };
 use gpui_util::collections::{FxBuildHasher, FxHashSet};
 use slotmap::{SlotMap, SparseSecondaryMap, new_key_type};
@@ -131,6 +132,8 @@ pub(crate) struct FrameRecord {
     painted: bool,
     /// True if this record or a descendant holds an [`OuterGroupBinding`].
     has_outer_groups: bool,
+    /// How what lies within is drawn in the record around it, in logical pixels.
+    pub(crate) zoom: Option<Zoom>,
 }
 
 /// Snapshot of the current record's prepaint progress for [`super::Window::transact`] rollback.
@@ -479,6 +482,11 @@ impl FrameRecords {
         }
     }
 
+    /// The zoom of a record, if it has one.
+    pub(crate) fn zoom(&self, id: FrameRecordId) -> Option<Zoom> {
+        self.records.get(id)?.zoom
+    }
+
     fn clear_paint_sparse_lanes(&mut self, id: FrameRecordId) {
         if !self.input_handlers.is_empty() {
             self.input_handlers.remove(id);
@@ -538,6 +546,7 @@ impl FrameRecords {
         record.paint_children.clear();
         record.painted = false;
         record.has_outer_groups = false;
+        record.zoom = None;
         if is_root {
             self.root_pool = Some(record);
         } else {
@@ -942,39 +951,54 @@ impl FrameRecords {
     // --- Flattening & tree queries ---
 
     /// Streams `id`'s recorded paint operations (and nested cached children) into `scene`.
-    pub(crate) fn flatten_record(&self, id: FrameRecordId, scene: &mut Scene) {
+    pub(crate) fn flatten_record(&self, id: FrameRecordId, scale_factor: f32, scene: &mut Scene) {
         let Some(record) = self.records.get(id) else {
             return;
         };
-        scene.replay_operations(&record.paint_operations, &mut |scene, child| {
-            self.flatten_record(child, scene);
-        });
+        let replay = |scene: &mut Scene| {
+            scene.replay_operations(&record.paint_operations, &mut |scene, child| {
+                self.flatten_record(child, scale_factor, scene);
+            });
+        };
+        match &record.zoom {
+            Some(zoom) => scene.with_zoom(zoom.in_units_of(scale_factor), replay),
+            None => replay(scene),
+        }
     }
 
     /// Visits every hitbox under `self.root` from last inserted (topmost) to first.
-    pub(crate) fn hitboxes_rev<'a>(&'a self, mut visit: impl FnMut(&'a Hitbox) -> ControlFlow<()>) {
-        let _ = self.walk_hitboxes_rev(self.root, &mut visit);
+    /// Together with the inverse of the zoom each lies in.
+    pub(crate) fn hitboxes_rev<'a>(
+        &'a self,
+        mut visit: impl FnMut(&'a Hitbox, &Zoom) -> ControlFlow<()>,
+    ) {
+        let _ = self.walk_hitboxes_rev(self.root, &Zoom::IDENTITY, &mut visit);
     }
 
     fn walk_hitboxes_rev<'a>(
         &'a self,
         id: FrameRecordId,
-        visit: &mut impl FnMut(&'a Hitbox) -> ControlFlow<()>,
+        outside: &Zoom,
+        visit: &mut impl FnMut(&'a Hitbox, &Zoom) -> ControlFlow<()>,
     ) -> ControlFlow<()> {
         let Some(record) = self.records.get(id) else {
             return ControlFlow::Continue(());
+        };
+        let outside = &match &record.zoom {
+            Some(zoom) => outside.within(&zoom.inverse()),
+            None => *outside,
         };
         let mut end = record.hitboxes.len();
         for child in record.prepaint_children.iter().rev() {
             let start = (child.offset as usize).min(end);
             for hitbox in record.hitboxes[start..end].iter().rev() {
-                visit(hitbox)?;
+                visit(hitbox, outside)?;
             }
-            self.walk_hitboxes_rev(child.record, visit)?;
+            self.walk_hitboxes_rev(child.record, outside, visit)?;
             end = start;
         }
         for hitbox in record.hitboxes[..end].iter().rev() {
-            visit(hitbox)?;
+            visit(hitbox, outside)?;
         }
         ControlFlow::Continue(())
     }
@@ -1048,6 +1072,13 @@ impl FrameRecords {
             visit(id, ix, item)?;
         }
         ControlFlow::Continue(())
+    }
+
+    /// Whether anything within the record is drawn later.
+    pub(crate) fn defers(&self, id: FrameRecordId) -> bool {
+        let mut draws = Vec::new();
+        self.deferred_draws_in(id, &mut draws);
+        !draws.is_empty()
     }
 
     pub(crate) fn deferred_draws_in(&self, id: FrameRecordId, out: &mut Vec<DeferredDrawId>) {
@@ -1180,7 +1211,7 @@ impl FrameRecords {
     #[cfg(any(feature = "inspector", debug_assertions))]
     pub(crate) fn find_hitbox(&self, id: HitboxId) -> Option<Hitbox> {
         let mut found = None;
-        self.hitboxes_rev(|hitbox| {
+        self.hitboxes_rev(|hitbox, _| {
             if hitbox.id == id {
                 found = Some(hitbox.clone());
                 ControlFlow::Break(())
@@ -1315,7 +1346,7 @@ impl FrameRecords {
     #[cfg(test)]
     pub(crate) fn hitboxes(&self) -> Vec<Hitbox> {
         let mut hitboxes = Vec::new();
-        self.hitboxes_rev(|hitbox| {
+        self.hitboxes_rev(|hitbox, _| {
             hitboxes.push(hitbox.clone());
             ControlFlow::Continue(())
         });

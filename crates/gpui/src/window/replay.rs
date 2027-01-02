@@ -2,7 +2,7 @@ use crate::text_system::LineLayoutIndex;
 use crate::window::frame_records::FrameRecordId;
 use crate::{
     AnyElement, App, AvailableSpace, Bounds, ContentMask, EntityId, GlobalElementId, Pixels, Size,
-    TextStyle, Window,
+    TextStyle, Window, zoom::Zoom,
 };
 use gpui_util::collections::FxHashSet;
 use std::ops::Range;
@@ -14,6 +14,8 @@ struct ViewRecording {
     cache_key: ViewCacheKey,
     /// Reads from both phases, restored during prepaint replay so the window stays subscribed.
     accessed_entities: FxHashSet<EntityId>,
+    /// What it painted doesn't depend on this. Only what it deferred does, which is drawn elsewhere.
+    zoom: Zoom,
 }
 
 #[derive(PartialEq)]
@@ -56,6 +58,8 @@ impl Window {
                 if let Some(recording) = slot.as_ref()
                     && window.rendered_frame.records.is_reusable(recording.record)
                     && recording.cache_key == cache_key
+                    && (recording.zoom == window.zoom
+                        || !window.rendered_frame.records.defers(recording.record))
                     && window.outer_groups_match(recording.record)
                     && !window.dirty_views.contains(&entity_id)
                     && !window.refreshing
@@ -90,6 +94,7 @@ impl Window {
                     paint_layouts: (0, LineLayoutIndex::default()..LineLayoutIndex::default()),
                     cache_key,
                     accessed_entities,
+                    zoom: window.zoom,
                 });
                 Some(element)
             })

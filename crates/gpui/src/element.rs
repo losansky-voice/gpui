@@ -460,6 +460,8 @@ impl<E: Element> Drawable<E> {
                 let bounds = window.layout_bounds(layout_id);
                 let mut pushed_a11y_node = false;
                 if window.a11y.is_active() {
+                    // Assistive technology gets and uses positions in the window.
+                    let bounds = window.zoom.bounds(bounds);
                     if let Some(global_id) = global_id.as_ref() {
                         if let Some(role) = self.element.a11y_role() {
                             let node_id = global_id.accesskit_node_id();

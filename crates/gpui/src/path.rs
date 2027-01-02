@@ -9,7 +9,7 @@ use lyon_path::math::{Transform, Vector, vector};
 use lyon_path::traits::SvgPathBuilder;
 use lyon_path::{ArcFlags, Event, FillRule, LineCap, LineJoin, Polygon};
 
-use crate::{Pixels, Point, point, px};
+use crate::{Pixels, Point, point, px, zoom::Zoom};
 use std::sync::Arc;
 
 /// Style of the PathBuilder
@@ -412,6 +412,7 @@ pub struct PathTile {
 
 /// A filled path, ready to paint. Build one with [`PathBuilder`].
 #[derive(Clone, Debug)]
+#[cfg_attr(test, derive(PartialEq))]
 pub struct Path {
     /// Closed contours of monotone curves, in logical pixels.
     curves: Arc<[PathCurve]>,
@@ -428,6 +429,34 @@ impl Path {
 
     pub(crate) fn even_odd(&self) -> bool {
         self.even_odd
+    }
+
+    /// The same path, scaled and then moved.
+    pub(crate) fn zoomed(&self, zoom: &Zoom) -> Self {
+        let Self { curves, even_odd } = self;
+        let zoomed = curves.iter().map(|curve| {
+            let PathCurve {
+                p0,
+                p1,
+                a,
+                b,
+                sign,
+                pad,
+            } = *curve;
+            PathCurve {
+                p0: zoom.point(p0),
+                p1: zoom.point(p1),
+                // These two are coefficients, which don't move with the curve.
+                a: a.map(|a| zoom.length(a)),
+                b: b.map(|b| zoom.length(b)),
+                sign,
+                pad,
+            }
+        });
+        Self {
+            curves: zoomed.collect(),
+            even_odd: *even_odd,
+        }
     }
 
     /// Bin the curves into tiles in device pixels, for painting at the given

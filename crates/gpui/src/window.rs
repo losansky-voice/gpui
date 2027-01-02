@@ -63,6 +63,7 @@ use crate::{SystemWindowTab, SystemWindowTabController};
 
 use crate::gestures::{GestureTuning, RecognizedTouchGesture, TouchGestureRecognizer};
 use crate::interactive::TouchEvent;
+use crate::zoom::Zoom;
 use anyhow::{Context as _, Result, anyhow};
 use derive_more::{Deref, DerefMut};
 use futures::channel::oneshot;
@@ -98,9 +99,10 @@ use std::{
 use uuid::Uuid;
 
 use focus::AnyWindowFocusListener;
+pub(crate) use frame_records::FrameRecordId;
 use frame_records::{
-    CheckoutSlot, DeferredDrawId, ElementStateId, FrameRecordId, FrameRecords,
-    FrameRecordsCheckpoint, FreedRecords,
+    CheckoutSlot, DeferredDrawId, ElementStateId, FrameRecords, FrameRecordsCheckpoint,
+    FreedRecords,
 };
 use image_atlas::{ImageTileKey, MAX_INACTIVE_IMAGE_ATLAS_BYTES, WindowImageAtlasCache};
 use native_view::NativeViewState;
@@ -846,6 +848,8 @@ pub(crate) struct DeferredDraw {
     rem_size: Pixels,
     element: Option<AnyElement>,
     absolute_offset: Point<Pixels>,
+    /// The zoom it was deferred in, which its record gets because it is drawn outside of it.
+    zoom: Zoom,
     record: Option<FrameRecordId>,
     prepaint_layouts: (u64, Range<LineLayoutIndex>),
     paint_layouts: (u64, Range<LineLayoutIndex>),
@@ -1115,9 +1119,9 @@ impl Frame {
     pub(crate) fn hit_test(&self, position: Point<Pixels>) -> HitTest {
         let mut set_hover_hitbox_count = false;
         let mut hit_test = HitTest::default();
-        self.records.hitboxes_rev(|hitbox| {
+        self.records.hitboxes_rev(|hitbox, outside| {
             let bounds = hitbox.bounds.intersect(&hitbox.content_mask.bounds);
-            if bounds.contains(&position) {
+            if bounds.contains(&outside.point(position)) {
                 hit_test.ids.push(hitbox.id);
                 if !set_hover_hitbox_count
                     && hitbox.behavior == HitboxBehavior::BlockMouseExceptScroll
@@ -1306,6 +1310,8 @@ pub struct Window {
     rendered_entity_stack: Vec<EntityId>,
     element_offset_stack: Vec<Point<Pixels>>,
     element_opacity: f32,
+    /// From what is being drawn to the window, in logical pixels.
+    pub(crate) zoom: Zoom,
     pub(crate) prepaint_group_hover: SmallVec<[(SharedString, u32, bool); 2]>,
     content_mask_stack: Vec<ContentMask<Pixels>>,
     requested_autoscroll: Option<Bounds<Pixels>>,
@@ -2482,6 +2488,7 @@ impl Window {
             element_offset_stack: Vec::new(),
             content_mask_stack: Vec::new(),
             element_opacity: 1.0,
+            zoom: Zoom::IDENTITY,
             prepaint_group_hover: SmallVec::new(),
             requested_autoscroll: None,
             last_text_input_configuration: None,
@@ -4445,7 +4452,7 @@ impl Window {
                 let draw_id = self.rendered_frame.active_deferred_draws[index];
                 let element = self.rendered_frame.deferred_draws[draw_id].element.take();
                 if let Some(mut element) = element {
-                    let (parent_node, current_view, rem_size, absolute_offset, content_mask) = {
+                    let (parent_node, current_view, rem_size, absolute_offset, content_mask, zoom) = {
                         let deferred_draw = &self.rendered_frame.deferred_draws[draw_id];
                         self.element_id_stack
                             .clone_from(&deferred_draw.element_id_stack);
@@ -4457,6 +4464,7 @@ impl Window {
                             deferred_draw.rem_size,
                             deferred_draw.absolute_offset,
                             deferred_draw.content_mask,
+                            deferred_draw.zoom,
                         )
                     };
                     self.rendered_frame
@@ -4464,13 +4472,20 @@ impl Window {
                         .set_active_node(parent_node);
                     let layout_start = self.text_system.layout_index();
                     let record_id = self.rendered_frame.records.begin_standalone_prepaint();
+                    self.rendered_frame.records.current().zoom =
+                        (!zoom.is_identity()).then_some(zoom);
                     let ((), accessed_entities) = cx.detect_accessed_entities(|cx| {
-                        self.with_rendered_view(current_view, |window| {
-                            window.with_rem_size(Some(rem_size), |window| {
-                                window.with_absolute_element_offset(absolute_offset, |window| {
-                                    window.with_content_mask(content_mask, |window| {
-                                        element.prepaint(window, cx);
-                                    });
+                        self.with_deferred_zoom(zoom, |window| {
+                            window.with_rendered_view(current_view, |window| {
+                                window.with_rem_size(Some(rem_size), |window| {
+                                    window.with_absolute_element_offset(
+                                        absolute_offset,
+                                        |window| {
+                                            window.with_content_mask(content_mask, |window| {
+                                                element.prepaint(window, cx);
+                                            });
+                                        },
+                                    );
                                 });
                             });
                         });
@@ -4527,7 +4542,7 @@ impl Window {
                 .expect("prepainted deferred draw must have a record");
 
             if let Some(mut element) = element {
-                let (parent_node, current_view, content_mask, rem_size) = {
+                let (parent_node, current_view, content_mask, rem_size, zoom) = {
                     let deferred_draw = &self.rendered_frame.deferred_draws[draw_id];
                     self.element_id_stack
                         .clone_from(&deferred_draw.element_id_stack);
@@ -4536,6 +4551,7 @@ impl Window {
                         deferred_draw.current_view,
                         deferred_draw.content_mask,
                         deferred_draw.rem_size,
+                        deferred_draw.zoom,
                     )
                 };
                 self.rendered_frame
@@ -4544,10 +4560,12 @@ impl Window {
                 let layout_start = self.text_system.layout_index();
                 let accessed_entities = self.record_paint(record_id, |window| {
                     let ((), accessed_entities) = cx.detect_accessed_entities(|cx| {
-                        window.with_rendered_view(current_view, |window| {
-                            window.with_content_mask(content_mask, |window| {
-                                window.with_rem_size(Some(rem_size), |window| {
-                                    element.paint(window, cx);
+                        window.with_deferred_zoom(zoom, |window| {
+                            window.with_rendered_view(current_view, |window| {
+                                window.with_content_mask(content_mask, |window| {
+                                    window.with_rem_size(Some(rem_size), |window| {
+                                        element.paint(window, cx);
+                                    });
                                 });
                             });
                         });
@@ -4599,10 +4617,62 @@ impl Window {
         let result = f(self);
         self.rendered_frame.records.end_record();
         if self.rendered_frame.records.is_at_root() {
-            self.rendered_frame
-                .records
-                .flatten_record(id, &mut self.rendered_frame.scene);
+            self.rendered_frame.records.flatten_record(
+                id,
+                self.scale_factor,
+                &mut self.rendered_frame.scene,
+            );
         }
+        result
+    }
+
+    /// Prepaints what `f` draws into a record of its own that is zoomed in the one around it.
+    pub(crate) fn record_zoomed_prepaint(
+        &mut self,
+        zoom: Zoom,
+        f: impl FnOnce(&mut Self),
+    ) -> FrameRecordId {
+        let (id, ()) = self.record_prepaint(|window| {
+            window.rendered_frame.records.current().zoom = Some(zoom);
+            window.with_zoom(zoom, f);
+        });
+        id
+    }
+
+    /// Paints into the record that [`Self::record_zoomed_prepaint`] made with the same zoom.
+    pub(crate) fn record_zoomed_paint(
+        &mut self,
+        zoom: Zoom,
+        id: FrameRecordId,
+        f: impl FnOnce(&mut Self),
+    ) {
+        self.record_paint(id, |window| window.with_zoom(zoom, f));
+    }
+
+    /// Runs `f` in the coordinates of elements within `zoom`: the mask and the mouse are where
+    /// these elements would see them if nothing was zoomed.
+    fn with_zoom(&mut self, zoom: Zoom, f: impl FnOnce(&mut Self)) {
+        let outside = zoom.inverse();
+        let mask = outside.mask(self.content_mask());
+        let outer = self.zoom;
+        let mouse_position = self.mouse_position;
+        self.zoom = zoom.within(&outer);
+        self.mouse_position = outside.point(mouse_position);
+        self.content_mask_stack.push(mask);
+        f(self);
+        self.content_mask_stack.pop();
+        self.mouse_position = mouse_position;
+        self.zoom = outer;
+    }
+
+    /// Draws what was deferred within a zoom, after that zoom was left.
+    fn with_deferred_zoom<R>(&mut self, zoom: Zoom, f: impl FnOnce(&mut Self) -> R) -> R {
+        let mouse_position = self.mouse_position;
+        self.zoom = zoom;
+        self.mouse_position = zoom.inverse().point(mouse_position);
+        let result = f(self);
+        self.mouse_position = mouse_position;
+        self.zoom = Zoom::IDENTITY;
         result
     }
 
@@ -4693,9 +4763,11 @@ impl Window {
     ) {
         self.rendered_frame.records.reuse_paint(id);
         if self.rendered_frame.records.is_at_root() {
-            self.rendered_frame
-                .records
-                .flatten_record(id, &mut self.rendered_frame.scene);
+            self.rendered_frame.records.flatten_record(
+                id,
+                self.scale_factor,
+                &mut self.rendered_frame.scene,
+            );
         }
         self.reuse_line_layouts(prepaint_layouts);
         self.reuse_line_layouts(paint_layouts);
@@ -4757,8 +4829,10 @@ impl Window {
 
     /// Sets a tooltip to be rendered for the upcoming frame. This method should only be called
     /// during the paint phase of element drawing.
-    pub fn set_tooltip(&mut self, tooltip: AnyTooltip) -> TooltipId {
+    pub fn set_tooltip(&mut self, mut tooltip: AnyTooltip) -> TooltipId {
         self.invalidator.debug_assert_prepaint();
+        // Tooltips are drawn outside of every zoom.
+        tooltip.mouse_position = self.zoom.point(tooltip.mouse_position);
         let id = TooltipId(post_inc(&mut self.next_tooltip_id.0));
         self.rendered_frame
             .records
@@ -4906,15 +4980,14 @@ impl Window {
     /// Obtain the current content mask. This method should only be called during element drawing.
     pub fn content_mask(&self) -> ContentMask<Pixels> {
         self.invalidator.debug_assert_paint_or_prepaint();
-        self.content_mask_stack
-            .last()
-            .cloned()
-            .unwrap_or_else(|| ContentMask {
+        self.content_mask_stack.last().cloned().unwrap_or_else(|| {
+            self.zoom.inverse().mask(ContentMask {
                 bounds: Bounds {
                     origin: Point::default(),
                     size: self.viewport_size,
                 },
             })
+        })
     }
 
     /// Provide elements in the called function with a new namespace in which their identifiers must be unique.
@@ -5144,6 +5217,7 @@ impl Window {
             priority,
             element: Some(element),
             absolute_offset,
+            zoom: self.zoom,
             record: None,
             prepaint_layouts: (0, LineLayoutIndex::default()..LineLayoutIndex::default()),
             paint_layouts: (0, LineLayoutIndex::default()..LineLayoutIndex::default()),
@@ -6919,11 +6993,11 @@ impl Window {
 
         // Capture phase, events bubble from back to front. Handlers for this phase are used for
         // special purposes, such as detecting events outside of a given Bounds.
-        self.dispatch_mouse_listeners_capture(root, event, cx);
+        self.dispatch_mouse_listeners_in(root, event, DispatchPhase::Capture, cx);
 
         // Bubble phase, where most normal handlers do their work.
         if cx.is_propagating() {
-            self.dispatch_mouse_listeners_bubble(root, event, cx);
+            self.dispatch_mouse_listeners_in(root, event, DispatchPhase::Bubble, cx);
         }
 
         if event.is::<MouseUpEvent>() {
@@ -6940,6 +7014,34 @@ impl Window {
         // Runs after the listeners so that a drag they start takes effect in this event. Resolving
         // the cursor any earlier would briefly select whatever is under the pointer instead.
         self.reset_cursor_style(cx);
+    }
+
+    /// Gives the listeners of a record the event, in the coordinates they were painted in.
+    fn dispatch_mouse_listeners_in(
+        &mut self,
+        record_id: FrameRecordId,
+        event: &dyn Any,
+        phase: DispatchPhase,
+        cx: &mut App,
+    ) {
+        let dispatch = match phase {
+            DispatchPhase::Capture => Self::dispatch_mouse_listeners_capture,
+            DispatchPhase::Bubble => Self::dispatch_mouse_listeners_bubble,
+        };
+        let Some(zoom) = self.rendered_frame.records.zoom(record_id) else {
+            dispatch(self, record_id, event, cx);
+            return;
+        };
+        let event_within = zoom.event_within(event);
+        let mouse_position = self.mouse_position;
+        self.mouse_position = zoom.inverse().point(mouse_position);
+        dispatch(
+            self,
+            record_id,
+            event_within.as_deref().unwrap_or(event),
+            cx,
+        );
+        self.mouse_position = mouse_position;
     }
 
     fn dispatch_mouse_listeners_capture(
@@ -6968,7 +7070,7 @@ impl Window {
                     }
                 }
                 start = end;
-                self.dispatch_mouse_listeners_capture(child.record, event, cx);
+                self.dispatch_mouse_listeners_in(child.record, event, DispatchPhase::Capture, cx);
                 if !cx.is_propagating() {
                     break 'dispatch;
                 }
@@ -7011,7 +7113,7 @@ impl Window {
                     }
                 }
                 end = start;
-                self.dispatch_mouse_listeners_bubble(child.record, event, cx);
+                self.dispatch_mouse_listeners_in(child.record, event, DispatchPhase::Bubble, cx);
                 if !cx.is_propagating() {
                     break 'dispatch;
                 }

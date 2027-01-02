@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     AtlasTextureId, AtlasTile, Background, Bounds, Corners, Edges, Hsla, Path, PathCurve, PathTile,
     Pixels, Point, ScaledPixels, TimedTransformation, TransformationMatrix, path::PathTiles,
+    zoom::Zoom,
 };
 use smallvec::SmallVec;
 use std::{
@@ -97,6 +98,8 @@ pub struct Scene {
     pub surfaces: Vec<PaintSurface>,
     pub native_views: Vec<PaintNativeView>,
     animations: Vec<SpriteAnimation>,
+    /// Applied to everything replayed into the scene, in device pixels.
+    zoom: Option<Zoom>,
     /// Reusable scratch buffer for index-keyed sorting in [`Self::finish`].
     sort_keys: Vec<(u64, u32)>,
 }
@@ -119,6 +122,7 @@ impl Scene {
         self.surfaces.clear();
         self.native_views.clear();
         self.animations.clear();
+        self.zoom = None;
     }
 
     /// How long the window may wait between presents of this scene while only
@@ -144,7 +148,11 @@ impl Scene {
                 continue;
             };
             let pose = animation.transformation.at(elapsed);
-            sprite.transformation = pose.into_matrix(animation.center, animation.scale_factor);
+            let transformation = pose.into_matrix(animation.center, animation.scale_factor);
+            sprite.transformation = match &animation.zoom {
+                Some(zoom) => zoom.after(transformation),
+                None => transformation,
+            };
             sprite.color = animation.base_color.opacity(pose.alpha_factor());
         }
     }
@@ -321,6 +329,17 @@ impl Scene {
         }
     }
 
+    /// Zooms what `replay` adds to the scene, within the zoom that already applies.
+    pub(crate) fn with_zoom(&mut self, zoom: Zoom, replay: impl FnOnce(&mut Self)) {
+        let outer = self.zoom;
+        self.zoom = Some(match &outer {
+            Some(outer) => zoom.within(outer),
+            None => zoom,
+        });
+        replay(self);
+        self.zoom = outer;
+    }
+
     pub(crate) fn replay_operations<C: Copy>(
         &mut self,
         mut operations: &[PaintOperation<C>],
@@ -329,16 +348,26 @@ impl Scene {
         while let [operation, rest @ ..] = operations {
             match operation {
                 PaintOperation::Primitive(primitive) => {
-                    self.try_insert_primitive(Cow::Borrowed(primitive));
+                    let primitive = match &self.zoom {
+                        Some(zoom) => Cow::Owned(primitive.zoomed(zoom)),
+                        None => Cow::Borrowed(primitive),
+                    };
+                    self.try_insert_primitive(primitive);
                     operations = rest;
                 }
                 PaintOperation::AnimatedSprite(sprite, animation) => {
-                    self.insert_animated_sprite(*sprite, *animation);
+                    let (mut sprite, mut animation) = (*sprite, *animation);
+                    if let Some(zoom) = self.zoom {
+                        sprite = zoom_monochrome_sprite(sprite, &zoom);
+                        animation.zoom = Some(zoom);
+                    }
+                    self.insert_animated_sprite(sprite, animation);
                     operations = rest;
                 }
                 PaintOperation::FlatLayer(header) => {
                     let body_len = header.len as usize;
-                    if self.layer_stack.is_empty() {
+                    // The header sums up bounds that a zoom changes.
+                    if self.layer_stack.is_empty() && self.zoom.is_none() {
                         if body_len > 0 {
                             let order = self.primitive_bounds.insert(
                                 header.bounds,
@@ -669,8 +698,108 @@ pub enum Primitive {
     NativeView(PaintNativeView),
 }
 
+fn zoom_monochrome_sprite(sprite: MonochromeSprite, zoom: &Zoom) -> MonochromeSprite {
+    let MonochromeSprite {
+        order,
+        animation,
+        tile,
+        bounds,
+        content_mask,
+        color,
+        transformation,
+    } = sprite;
+    MonochromeSprite {
+        order,
+        animation,
+        tile,
+        bounds,
+        content_mask: zoom.mask(content_mask),
+        color,
+        transformation: zoom.after(transformation),
+    }
+}
+
 #[expect(missing_docs)]
 impl Primitive {
+    /// The primitive as it looks within `zoom`, in device pixels.
+    fn zoomed(&self, zoom: &Zoom) -> Self {
+        match self {
+            Primitive::Shadow(shadow) => Primitive::Shadow(zoom.shadow(*shadow)),
+            Primitive::Quad(quad) => Primitive::Quad(zoom.quad(*quad)),
+            Primitive::Path(path) => Primitive::Path(path.zoomed(zoom)),
+            Primitive::Underline(underline) => Primitive::Underline(zoom.underline(*underline)),
+            Primitive::MonochromeSprite(sprite) => {
+                Primitive::MonochromeSprite(zoom_monochrome_sprite(*sprite, zoom))
+            }
+            Primitive::SubpixelSprite(sprite) => {
+                let SubpixelSprite {
+                    order,
+                    pad,
+                    tile,
+                    bounds,
+                    content_mask,
+                    color,
+                    transformation,
+                } = *sprite;
+                Primitive::SubpixelSprite(SubpixelSprite {
+                    order,
+                    pad,
+                    tile,
+                    bounds,
+                    content_mask: zoom.mask(content_mask),
+                    color,
+                    transformation: zoom.after(transformation),
+                })
+            }
+            Primitive::PolychromeSprite(sprite) => {
+                let PolychromeSprite {
+                    order,
+                    pad,
+                    tile,
+                    grayscale,
+                    opacity,
+                    bounds,
+                    content_mask,
+                    corner_radii,
+                } = *sprite;
+                Primitive::PolychromeSprite(PolychromeSprite {
+                    order,
+                    pad,
+                    tile,
+                    grayscale,
+                    opacity,
+                    bounds: zoom.bounds(bounds),
+                    content_mask: zoom.mask(content_mask),
+                    corner_radii: zoom.corners(corner_radii),
+                })
+            }
+            Primitive::Surface(surface) => {
+                let mut surface = surface.clone();
+                surface.bounds = zoom.bounds(surface.bounds);
+                surface.content_mask = zoom.mask(surface.content_mask);
+                Primitive::Surface(surface)
+            }
+            Primitive::NativeView(native_view) => {
+                let PaintNativeView {
+                    order,
+                    id,
+                    hitbox_id,
+                    bounds,
+                    content_mask,
+                    background,
+                } = *native_view;
+                Primitive::NativeView(PaintNativeView {
+                    order,
+                    id,
+                    hitbox_id,
+                    bounds: zoom.bounds(bounds),
+                    content_mask: zoom.mask(content_mask),
+                    background,
+                })
+            }
+        }
+    }
+
     fn kind(&self) -> PrimitiveKind {
         match self {
             Primitive::Shadow(_) => PrimitiveKind::Shadow,
@@ -1152,6 +1281,7 @@ pub(crate) struct SpriteAnimation {
     scale_factor: f32,
     base_color: Hsla,
     sprite_index: usize,
+    zoom: Option<Zoom>,
 }
 
 impl SpriteAnimation {
@@ -1166,6 +1296,7 @@ impl SpriteAnimation {
             scale_factor,
             base_color: Hsla::default(),
             sprite_index: usize::MAX,
+            zoom: None,
         }
     }
 }
@@ -1321,6 +1452,9 @@ pub struct PaintedPath {
     bounds: Bounds<ScaledPixels>,
     tiles: Rc<PathTiles>,
     paint: PathPaint,
+    /// What the tiles were made from, to make others at another size.
+    path: Path,
+    scale_factor: f32,
 }
 
 #[expect(missing_docs)]
@@ -1332,7 +1466,26 @@ impl PaintedPath {
         content_mask: ContentMask<Pixels>,
         color: Background,
     ) -> Self {
-        let content_mask = content_mask.scale(scale_factor);
+        Self::bin(path, scale_factor, content_mask.scale(scale_factor), color)
+    }
+
+    /// Tiles are made for the size they are drawn at, so a path is binned again.
+    fn zoomed(&self, zoom: &Zoom) -> Self {
+        let logical = zoom.in_units_of(self.scale_factor.recip());
+        Self::bin(
+            self.path.zoomed(&logical),
+            self.scale_factor,
+            zoom.mask(self.paint.content_mask),
+            zoom.background(self.paint.color),
+        )
+    }
+
+    fn bin(
+        path: Path,
+        scale_factor: f32,
+        content_mask: ContentMask<ScaledPixels>,
+        color: Background,
+    ) -> Self {
         let mut tiles = path.bin(scale_factor);
         tiles.retain_visible(content_mask.bounds);
         let paint = PathPaint {
@@ -1347,6 +1500,8 @@ impl PaintedPath {
             bounds: tiles.painted_bounds(),
             tiles: Rc::new(tiles),
             paint,
+            path,
+            scale_factor,
         }
     }
 
@@ -1674,5 +1829,75 @@ mod tests {
         assert_eq!(nested.quads.len(), direct.quads.len());
         assert_eq!(nested.underlines.len(), direct.underlines.len());
         assert_eq!(nested.native_views.len(), direct.native_views.len());
+    }
+
+    #[test]
+    fn a_zoom_applies_after_what_moves_a_sprite() {
+        let sprite = MonochromeSprite {
+            order: 0,
+            animation: SpriteAnimationId::NONE,
+            tile: AtlasTile {
+                texture_id: AtlasTextureId {
+                    index: 0,
+                    kind: crate::AtlasTextureKind::Monochrome,
+                },
+                tile_id: crate::TileId(0),
+                padding: 0,
+                bounds: Default::default(),
+            },
+            bounds: square(20.),
+            content_mask: ContentMask {
+                bounds: square(20.),
+            },
+            color: crate::red(),
+            transformation: TransformationMatrix::unit(),
+        };
+        let turning =
+            TimedTransformation::rotation(Duration::from_secs(1), crate::Transformation::default());
+        // Around its center, which is at 12.5, 2.5 in logical pixels.
+        let animation = SpriteAnimation::new(turning, point(Pixels(12.5), Pixels(2.5)), 2.);
+        let operations: [PaintOperation; 2] = [
+            PaintOperation::Primitive(sprite.into()),
+            PaintOperation::AnimatedSprite(sprite, animation),
+        ];
+        let mut scene = Scene::default();
+        let zoom = Zoom::new(0.5, point(0., 0.), point(3.5, 0.5));
+        scene.with_zoom(zoom, |scene| {
+            scene.replay_operations(&operations, &mut |_, ()| {});
+        });
+        scene.finish();
+        let drawn = |sprite: &MonochromeSprite| {
+            let center = sprite
+                .transformation
+                .transform_bounds(sprite.bounds)
+                .center();
+            center.map(|at| at.0.round())
+        };
+        assert_eq!(scene.zoom, None);
+        for elapsed in [0, 250, 700] {
+            scene.advance_animations(Duration::from_millis(elapsed));
+            for sprite in &scene.monochrome_sprites {
+                assert_eq!(drawn(sprite), point(16., 3.), "after {elapsed} ms");
+                assert_eq!(sprite.content_mask.bounds, zoom.bounds(square(20.)));
+            }
+        }
+    }
+
+    #[test]
+    fn a_zoom_scales_the_lengths_of_patterns() {
+        let zoom = Zoom::new(0.5, point(0., 0.), point(0., 0.));
+        for (pattern, half) in [
+            (
+                crate::checkerboard(crate::red(), 8.),
+                crate::checkerboard(crate::red(), 4.),
+            ),
+            (
+                crate::pattern_slash(crate::red(), 8., 4.),
+                crate::pattern_slash(crate::red(), 4., 2.),
+            ),
+            (crate::red().into(), crate::red().into()),
+        ] {
+            assert_eq!(zoom.background(pattern), half);
+        }
     }
 }

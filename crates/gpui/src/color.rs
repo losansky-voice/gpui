@@ -858,6 +858,27 @@ pub fn pattern_slash(color: impl Into<Hsla>, width: f32, interval: f32) -> Backg
     }
 }
 
+impl Background {
+    /// The same pattern with other lengths.
+    pub(crate) fn scale_pattern(self, scale: f32) -> Self {
+        let height = self.gradient_angle_or_pattern_height;
+        let scaled = match self.tag {
+            BackgroundTag::Solid | BackgroundTag::LinearGradient => return self,
+            BackgroundTag::Checkerboard => checkerboard(self.solid, height * scale),
+            BackgroundTag::PatternSlash => {
+                // Its two lengths are packed into one number.
+                let width = (height / 65535.0).floor() / 255.0;
+                let interval = (height % 65535.0) / 255.0;
+                pattern_slash(self.solid, width * scale, interval * scale)
+            }
+        };
+        Self {
+            gradient_angle_or_pattern_height: scaled.gradient_angle_or_pattern_height,
+            ..self
+        }
+    }
+}
+
 /// Creates a checkerboard pattern background
 pub fn checkerboard(color: impl Into<Hsla>, size: f32) -> Background {
     Background {

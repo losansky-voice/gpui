@@ -8,7 +8,8 @@ use gpui::{
     FontWeight, HighlightStyle, Hsla, InteractiveElement as _, IntoElement, ListAlignment,
     ListOffset, ListState, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled, StyledText, Transformation, UniformListScrollHandle,
-    Window, anchored, div, ease_in_out, list, point, px, relative, size, svg, turns, uniform_list,
+    Window, anchored, div, ease_in_out, list, point, px, relative, scaled, size, svg, turns,
+    uniform_list,
 };
 
 use gpui::prelude::FluentBuilder as _;
@@ -948,6 +949,102 @@ impl Render for States {
             .child(field)
             .child(disabled)
     }
+}
+
+pub(crate) fn scaled_cards() -> SceneSpec {
+    SceneSpec::new(
+        "scaled_cards",
+        "One card with a border, round corners, a shadow, text with a wavy underline, an image \
+         with round corners, a pattern, a gradient and a path, drawn with `scaled` at 0.27, 0.53, \
+         0.77, 0.96, 1 and 1.12 around its center. Every card looks like a smaller or larger copy \
+         of the one at 1: each part keeps its place and its share of the card, lines get thinner \
+         with it, and nothing sticks out. No card reaches another or a label.",
+        size(px(780.), px(470.)),
+        |palette, _, cx| {
+            let palette = *palette;
+            element_view(cx, move |_, _| {
+                let card = move |factor: f32| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(14.))
+                        .child(scaled(factor, scaled_card(&palette)))
+                        .child(label(&palette, format!("{factor}")))
+                };
+                scene_root(&palette, "scaled").child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(48.))
+                        .p(px(12.))
+                        .children([0.27, 0.53, 0.77, 0.96, 1., 1.12].map(card)),
+                )
+            })
+        },
+    )
+}
+
+fn scaled_card(palette: &Palette) -> impl IntoElement {
+    let accent = gpui::blue();
+    div()
+        .w(px(190.))
+        .h(px(140.))
+        .p(px(12.))
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .rounded(px(18.))
+        .border_2()
+        .border_color(accent)
+        .bg(palette.background)
+        .shadow(vec![BoxShadow {
+            color: gpui::black().opacity(0.4),
+            offset: point(px(0.), px(6.)),
+            blur_radius: px(12.),
+            spread_radius: px(0.),
+            inset: false,
+        }])
+        .child(
+            div()
+                .text_size(px(15.))
+                .text_decoration_1()
+                .text_decoration_wavy()
+                .child("Scaled card"),
+        )
+        .child(
+            div()
+                .flex()
+                .gap(px(8.))
+                .child(
+                    gpui::img(images::color_bars())
+                        .size(px(44.))
+                        .rounded(px(10.)),
+                )
+                .child(div().size(px(44.)).bg(gpui::pattern_slash(accent, 3., 4.)))
+                .child(div().size(px(44.)).bg(gpui::linear_gradient(
+                    45.,
+                    gpui::linear_color_stop(accent, 0.),
+                    gpui::linear_color_stop(gpui::red(), 1.),
+                ))),
+        )
+        .child(
+            gpui::canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    let mut path = gpui::PathBuilder::fill();
+                    path.move_to(bounds.bottom_left());
+                    path.line_to(point(bounds.center().x, bounds.top()));
+                    path.line_to(bounds.bottom_right());
+                    path.close();
+                    if let Ok(path) = path.build() {
+                        window.paint_path(path, accent);
+                    }
+                },
+            )
+            .w_full()
+            .h(px(20.)),
+        )
 }
 
 pub(crate) fn animation_frames() -> SceneSpec {

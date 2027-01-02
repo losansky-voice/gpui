@@ -75,6 +75,7 @@ pub fn catalog() -> Vec<SceneSpec> {
         composite::layout().with_variants(LIGHT_INTERFACE),
         composite::lists_scrolled().with_variants(LIGHT_INTERFACE),
         composite::states().with_variants(LIGHT_INTERFACE),
+        composite::scaled_cards().with_variants(LIGHT_INTERFACE),
         composite::animation_frames().with_variants(ANIMATION),
     ]
 }

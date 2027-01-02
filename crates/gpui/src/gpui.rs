@@ -73,6 +73,7 @@ mod video;
 mod view;
 mod window;
 mod window_context;
+mod zoom;
 
 #[cfg(feature = "profiler")]
 mod debug_overlay;
@@ -191,7 +192,7 @@ pub use elements::{
     ScrollStrategy, SpringAnimationElement, Stateful, StatefulInteractiveElement, StyledImage,
     StyledText, Surface, SurfaceSource, Svg, Text, TextLayout, UniformList, UniformListDecoration,
     UniformListFrameState, UniformListScrollHandle, UniformListScrollState, anchored, canvas,
-    container_query, deferred, div, image_cache, img, list, svg, uniform_list,
+    container_query, deferred, div, image_cache, img, list, scaled, svg, uniform_list,
 };
 pub use executor::{BackgroundExecutor, ForegroundExecutor, SendForegroundExecutor, TaskExt};
 pub use focus::{FocusHandle, FocusId, WeakFocusHandle};
