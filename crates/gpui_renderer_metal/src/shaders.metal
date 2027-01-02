@@ -584,6 +584,14 @@ fragment float4 shadow_fragment(ShadowFragmentInput input [[stage_in]],
                                 [[buffer(ShadowInputIndex_Shadows)]]) {
   Shadow shadow = shadows[input.shadow_id];
 
+  float element_distance =
+      quad_sdf(input.position.xy, shadow.element_bounds, shadow.corner_radii);
+  // As in CSS, a drop shadow is cut out below its own box, where the box covers a pixel
+  // entirely. Below the box's smoothed edge it stays whole, else a light seam would show there.
+  if (shadow.inset == 0u && element_distance <= -0.499) {
+    return float4(0.);
+  }
+
   float alpha;
   if (shadow.blur_radius == 0.) {
     float distance = quad_sdf(input.position.xy, shadow.shape_bounds,
@@ -602,8 +610,6 @@ fragment float4 shadow_fragment(ShadowFragmentInput input [[stage_in]],
     // The inset shadow is the complement of the (blurred) hole rect, clipped to the element.
     // `saturate(0.5 - d)` gives a 1-pixel antialiased edge: d <= -0.5 -> 1, d >= 0.5 -> 0.
     alpha = 1. - alpha;
-    float element_distance =
-        quad_sdf(input.position.xy, shadow.bounds, shadow.corner_radii);
     alpha *= saturate(0.5 - element_distance);
   }
 

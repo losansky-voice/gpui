@@ -1018,6 +1018,8 @@ struct Shadow {
     // The area the shadow paints: the blurred extent of a drop shadow, or the element
     // that an inset shadow is clipped to.
     bounds: Bounds,
+    // The box that casts the shadow.
+    element_bounds: Bounds,
     corner_radii: Corners,
     content_mask: Bounds,
     color: Hsla,
@@ -1041,7 +1043,7 @@ struct ShadowVarying {
     // What the fragment stage needs of the instance, so that it doesn't read the
     // instance again for every pixel: where instances travel in a texture, that is a
     // dozen texel fetches a pixel, the costliest thing a frame does on a mobile GPU.
-    @location(6) @interpolate(flat) bounds: vec4<f32>,
+    @location(6) @interpolate(flat) element_bounds: vec4<f32>,
     @location(7) @interpolate(flat) corner_radii: vec4<f32>,
     @location(8) @interpolate(flat) shape_bounds: vec4<f32>,
     @location(9) @interpolate(flat) shape_corner_radii: vec4<f32>,
@@ -1129,7 +1131,7 @@ fn vs_shadow(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) ins
     out.blur_r1 = blur.r1;
     out.blur_exponent = blur.exponent;
     out.blur_scale = blur.scale;
-    out.bounds = vec4<f32>(shadow.bounds.origin, shadow.bounds.size);
+    out.element_bounds = vec4<f32>(shadow.element_bounds.origin, shadow.element_bounds.size);
     out.corner_radii = corners_to_vec4(shadow.corner_radii);
     out.shape_bounds = vec4<f32>(shadow.shape_bounds.origin, shadow.shape_bounds.size);
     out.shape_corner_radii = corners_to_vec4(shadow.shape_corner_radii);
@@ -1142,10 +1144,17 @@ fn fs_shadow(input: ShadowVarying) -> @location(0) vec4<f32> {
     var shadow: Shadow;
     shadow.blur_radius = input.blur_radius_and_inset.x;
     shadow.inset = u32(input.blur_radius_and_inset.y);
-    shadow.bounds = Bounds(input.bounds.xy, input.bounds.zw);
+    shadow.element_bounds = Bounds(input.element_bounds.xy, input.element_bounds.zw);
     shadow.corner_radii = vec4_to_corners(input.corner_radii);
     shadow.shape_bounds = Bounds(input.shape_bounds.xy, input.shape_bounds.zw);
     shadow.shape_corner_radii = vec4_to_corners(input.shape_corner_radii);
+
+    let element_distance = quad_sdf(input.position.xy, shadow.element_bounds, shadow.corner_radii);
+    // As in CSS, a drop shadow is cut out below its own box, where the box covers a pixel
+    // entirely. Below the box's smoothed edge it stays whole, else a light seam would show there.
+    if (shadow.inset == 0u && element_distance <= -0.499) {
+        return vec4<f32>(0.0);
+    }
 
     var alpha: f32;
     if (shadow.blur_radius == 0.0) {
@@ -1162,7 +1171,6 @@ fn fs_shadow(input: ShadowVarying) -> @location(0) vec4<f32> {
         // The inset shadow is the complement of the (blurred) hole rect, clipped to the element.
         // `saturate(0.5 - d)` gives a 1-pixel antialiased edge: d <= -0.5 -> 1, d >= 0.5 -> 0.
         alpha = 1.0 - alpha;
-        let element_distance = quad_sdf(input.position.xy, shadow.bounds, shadow.corner_radii);
         alpha *= saturate(0.5 - element_distance);
     }
 

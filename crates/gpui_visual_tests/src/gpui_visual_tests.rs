@@ -13,7 +13,8 @@
 //! The `render_scenes` binary writes every image and a [`Manifest`] describing them. The
 //! `compare_scenes` binary compares such a set of images from each platform with a baseline set,
 //! for the daily `Visual` workflow. The tests in `tests/invariants.rs` check properties that need
-//! no reference image, such as that translating a scene translates its pixels.
+//! no reference image, such as that translating a scene translates its pixels. Those in
+//! `tests/shadows.rs` check where a box covers its own shadow.
 //!
 //! Rendering needs the `test-support` feature. Comparing doesn't, so that `compare_scenes`
 //! builds without GPUI.

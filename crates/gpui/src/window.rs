@@ -5248,6 +5248,9 @@ impl Window {
     /// z-index. Inset shadows are skipped; paint those with [`Self::paint_inset_shadows`]
     /// after the element's background so they layer on top of the fill.
     ///
+    /// As in CSS, a shadow is cut out below the element itself, so it doesn't show through a
+    /// translucent background. Paint the background with the same `bounds` and `corner_radii`.
+    ///
     /// This method should only be called as part of the paint phase of element drawing.
     pub fn paint_drop_shadows(
         &mut self,
@@ -5260,6 +5263,10 @@ impl Window {
         let scale_factor = self.scale_factor();
         let content_mask = self.snapped_content_mask();
         let opacity = self.element_opacity();
+        // The box that `paint_quad` covers, to the pixel.
+        let element_bounds = self.snap_bounds(bounds);
+        let element_corner_radii =
+            self.snap_corner_radii(corner_radii, bounds.size, element_bounds.size);
         for shadow in shadows {
             if shadow.inset {
                 continue;
@@ -5275,8 +5282,9 @@ impl Window {
                 blur_radius,
                 // Leave room for the tail of the blur.
                 bounds: shape_bounds.dilate(blur_radius * 3.),
+                element_bounds,
+                corner_radii: element_corner_radii,
                 content_mask,
-                corner_radii: Corners::default(),
                 color: shadow.color.opacity(opacity),
                 shape_bounds,
                 shape_corner_radii: corner_radii
@@ -5315,8 +5323,9 @@ impl Window {
                 order: 0,
                 blur_radius: shadow.blur_radius.scale(scale_factor),
                 bounds: element_bounds,
-                content_mask,
+                element_bounds,
                 corner_radii: element_corner_radii,
+                content_mask,
                 color: shadow.color.opacity(opacity),
                 shape_bounds: self.cover_bounds(hole),
                 shape_corner_radii: hole_corner_radii.scale(scale_factor),

@@ -41,6 +41,10 @@ name = "invariants"
 required-features = ["test-support"]
 
 [[test]]
+name = "shadows"
+required-features = ["test-support"]
+
+[[test]]
 name = "video_surface"
 required-features = ["test-support"]
 

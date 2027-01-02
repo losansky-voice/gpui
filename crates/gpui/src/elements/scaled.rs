@@ -6,9 +6,14 @@ use crate::{
 /// Draws `child` at `scale` times its size, with everything in it: text, images, borders, corners
 /// and shadows. `1.0` changes nothing.
 ///
-/// The child keeps the layout it would have without scaling, so nothing around it moves, and views
-/// cached within it are drawn from their cache while the scale changes. Mouse events reach what
-/// is drawn under the pointer, and elements within see positions as if nothing was scaled.
+/// The child keeps the layout it would have without scaling, so nothing around it moves. Mouse
+/// events reach what is drawn under the pointer, and elements within see positions as if nothing
+/// was scaled. Two positions are not converted: where an input method shows its candidates, and
+/// where a dragged element is drawn.
+///
+/// Views cached within the child are drawn from their cache while the scale changes only if an
+/// element between them and `scaled` clips them, for example with `overflow_hidden`. A cached view
+/// is painted anew when its content mask changes, and a mask from outside changes with the scale.
 ///
 /// Meant for movement. Glyphs and icons are scaled as images of their full size, so text that
 /// rests at another scale is softer than text of that size.

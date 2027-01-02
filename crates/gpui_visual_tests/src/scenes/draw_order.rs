@@ -99,9 +99,14 @@ fn paint_stack(
     window
         .paint_image(image, image, Corners::default(), bars.clone(), 0, false)
         .expect("painting the color bars");
+    // A shadow is cut out below the box that casts it, so the box stands beside it here.
+    let beside = px(100.);
     window.paint_drop_shadows(
-        Bounds::new(at(280., 20.), size(px(72.), px(48.))),
+        Bounds::new(
+            at(280., 20.) + point(beside, px(0.)),
+            size(px(72.), px(48.)),
+        ),
         Corners::all(px(8.)),
-        &[BoxShadow::new(px(0.), px(0.), rgb(0x000000).alpha(0.6).into()).blur_radius(px(5.))],
+        &[BoxShadow::new(-beside, px(0.), rgb(0x000000).alpha(0.6).into()).blur_radius(px(5.))],
     );
 }

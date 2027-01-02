@@ -1213,7 +1213,12 @@ impl From<Underline> for Primitive {
 pub struct Shadow {
     pub order: DrawOrder,
     pub blur_radius: ScaledPixels,
+    /// Everything the shadow may cover.
     pub bounds: Bounds<ScaledPixels>,
+    /// The box that casts the shadow. A drop shadow is cut out below it, an inset shadow is
+    /// clipped to it.
+    pub element_bounds: Bounds<ScaledPixels>,
+    /// The corner radii of `element_bounds`.
     pub corner_radii: Corners<ScaledPixels>,
     pub content_mask: ContentMask<ScaledPixels>,
     pub color: Hsla,

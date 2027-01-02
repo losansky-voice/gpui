@@ -473,7 +473,7 @@ pub(crate) fn shadows() -> SceneSpec {
          with −4 px spread, so the shadow is smaller; uniform 12 px corners; mixed 0, 6, 12 and \
          18 px corners clockwise from the top left; an inset shadow offset 2 px, drawn inside \
          the box over its fill; two stacked shadows, a tight one and a wide one; and a box with \
-         a translucent fill that reveals the shadow beneath. The shadows should follow the \
+         a translucent fill, below which the shadow is cut out to the pixel. The shadows should follow the \
          corner radii. With blur 0 the shadow has a hard edge. Blurs must fade smoothly to \
          nothing, without banding or a visible clip at the edge of the shadow's bounds.",
         size(px(1120.), px(520.)),
