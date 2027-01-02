@@ -676,6 +676,15 @@ impl VisualTestContext {
         self.run_until_parked();
     }
 
+    /// Simulates a screen reader asking for an action, after
+    /// [`Self::simulate_accessibility_activation`].
+    #[track_caller]
+    pub fn simulate_accessibility_action(&self, request: accesskit::ActionRequest) {
+        self.platform_window()
+            .simulate_accessibility_action(request);
+        self.run_until_parked();
+    }
+
     /// Deliver pending window work before painting the element so it remains
     /// the hit-test target for the next simulated event.
     #[track_caller]

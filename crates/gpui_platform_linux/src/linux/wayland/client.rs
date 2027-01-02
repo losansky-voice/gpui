@@ -109,8 +109,8 @@ use gpui::{
     KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
     MouseExitEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection, Pixels, PlatformDisplay,
     PlatformFrameSignal, PlatformInput, PlatformKeyboardLayout, PlatformWindow, Point, ScrollDelta,
-    ScrollEvent, ScrollSource, SharedString, Size, TouchPhase, WindowButtonLayout, WindowKind,
-    WindowParams, point, px, size,
+    ScrollEvent, ScrollSource, SharedString, Size, TextInputPurpose, TouchPhase,
+    WindowButtonLayout, WindowKind, WindowParams, point, px, size,
 };
 use gpui_renderer_wgpu::{CompositorGpuHint, GpuContext};
 use wayland_protocols::wp::linux_dmabuf::zv1::client::{
@@ -139,6 +139,17 @@ impl From<Bounds<Pixels>> for ImeCursorRectangle {
             width: bounds.size.width.as_f32() as i32,
             height: bounds.size.height.as_f32() as i32,
         }
+    }
+}
+
+/// What the compositor and the input method are told about the focused text.
+fn content_type(purpose: TextInputPurpose) -> (ContentHint, ContentPurpose) {
+    match purpose {
+        TextInputPurpose::Normal => (ContentHint::None, ContentPurpose::Normal),
+        TextInputPurpose::Password => (
+            ContentHint::HiddenText | ContentHint::SensitiveData,
+            ContentPurpose::Password,
+        ),
     }
 }
 
@@ -422,6 +433,8 @@ pub(crate) struct WaylandClientState {
     registrations: Vec<RegistrationToken>,
     common: Rc<RefCell<LinuxCommon>>,
     ime_enabled: Option<bool>,
+    /// The purpose sent with the last `enable`.
+    ime_purpose: TextInputPurpose,
 }
 
 struct DragState<DataOffer = wl_data_offer::WlDataOffer, Window = WaylandWindowStatePtr> {
@@ -734,10 +747,23 @@ impl WaylandClientStatePtr {
             return;
         };
 
+        // `enable` drops the input method's preedit, also when it was enabled before.
+        state.composing = false;
+        state.ime_pre_edit = None;
+        state.ime_pre_edit_range = None;
+
+        let window = state.keyboard_focused_window.clone();
+        // Without a window yet, the first frame after its focus corrects this.
+        let purpose = window
+            .as_ref()
+            .map(|window| window.text_input_purpose())
+            .unwrap_or_default();
+        state.ime_purpose = purpose;
+        let (hint, content_purpose) = content_type(purpose);
         text_input.enable();
-        text_input.set_content_type(ContentHint::None, ContentPurpose::Normal);
+        text_input.set_content_type(hint, content_purpose);
         let mut cursor_rectangle = None;
-        if let Some(window) = state.keyboard_focused_window.clone() {
+        if let Some(window) = window {
             drop(state);
             if let Some(area) = window.get_ime_area() {
                 let area = ImeCursorRectangle::from(area);
@@ -765,6 +791,11 @@ impl WaylandClientStatePtr {
     pub(super) fn ime_enabled(&self) -> Option<bool> {
         let client = self.get_client();
         client.borrow().ime_enabled
+    }
+
+    pub(super) fn ime_purpose(&self) -> TextInputPurpose {
+        let client = self.get_client();
+        client.borrow().ime_purpose
     }
 
     pub(super) fn update_ime_position(&self, bounds: Bounds<Pixels>) {
@@ -1157,6 +1188,7 @@ impl WaylandConnection {
             },
             registrations: Vec::new(),
             ime_enabled: None,
+            ime_purpose: TextInputPurpose::default(),
         }));
 
         // From here on, `Drop` removes whatever was registered if a later step fails.
@@ -3564,6 +3596,21 @@ mod tests {
     #[test]
     fn builds_empty_uri_list_without_paths() {
         assert!(file_uri_list(&FileDragPaths::default()).is_empty());
+    }
+
+    #[test]
+    fn tells_passwords_from_ordinary_text() {
+        assert_eq!(
+            content_type(TextInputPurpose::Normal),
+            (ContentHint::None, ContentPurpose::Normal)
+        );
+        assert_eq!(
+            content_type(TextInputPurpose::Password),
+            (
+                ContentHint::HiddenText | ContentHint::SensitiveData,
+                ContentPurpose::Password
+            )
+        );
     }
 
     fn ime_cursor_bounds(x: f32) -> Bounds<Pixels> {

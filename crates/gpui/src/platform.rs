@@ -3035,6 +3035,20 @@ pub struct TextInputConfiguration {
     pub suggestions: bool,
     /// The action advertised on a software keyboard's confirm ("enter") key.
     pub input_action: TextInputAction,
+    /// What the text is for. Only the Linux backends act on it so far.
+    pub purpose: TextInputPurpose,
+}
+
+/// What the text of an input region is for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextInputPurpose {
+    /// Ordinary text.
+    #[default]
+    Normal,
+    /// A secret. Input methods must neither show nor remember it, so they don't
+    /// compose it where the platform lets GPUI say so. Dead keys and compose
+    /// sequences of the keyboard layout still work.
+    Password,
 }
 
 /// Automatic capitalization applied by software keyboards.

@@ -5,7 +5,7 @@ use calloop::{
     generic::{FdWrapper, Generic},
 };
 use core::str;
-use gpui::{Capslock, ClipboardKind, GraphicalEnvironment};
+use gpui::{Capslock, ClipboardKind, GraphicalEnvironment, TextInputPurpose};
 use gpui_util::{
     ResultExt as _,
     collections::{FxHashMap, FxHashSet},
@@ -809,7 +809,9 @@ impl X11Client {
                         if handled {
                             continue;
                         }
-                        if xim_connected {
+                        // XIM can't say that a text is secret, so its keys go
+                        // past the input method.
+                        if xim_connected && !self.is_password_key(&event) {
                             self.xim_handle_event(event);
                         } else {
                             self.handle_event(event);
@@ -1576,6 +1578,20 @@ impl X11Client {
         };
     }
 
+    fn is_password_key(&self, event: &Event) -> bool {
+        match event {
+            Event::KeyPress(event) | Event::KeyRelease(event) => {
+                self.is_password_window(event.event)
+            }
+            _ => false,
+        }
+    }
+
+    fn is_password_window(&self, window: xproto::Window) -> bool {
+        self.get_window(window)
+            .is_some_and(|window| window.text_input_purpose() == TextInputPurpose::Password)
+    }
+
     fn xim_handle_event(&self, event: Event) -> Option<()> {
         match event {
             Event::KeyPress(event) | Event::KeyRelease(event) => {
@@ -1620,6 +1636,10 @@ impl X11Client {
     }
 
     fn xim_handle_preedit(&self, window: xproto::Window, text: String) -> Option<()> {
+        // A late answer to a key of the field that had the focus before.
+        if self.is_password_window(window) {
+            return None;
+        }
         let Some(window) = self.get_window(window) else {
             log::error!("bug: Failed to get window for XIM preedit");
             return None;

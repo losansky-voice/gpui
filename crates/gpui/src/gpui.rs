@@ -257,11 +257,11 @@ pub use platform::{
     PlatformKeyboardMapper, PlatformTarget, PlatformTextSystem, PlatformWindow, PowerMode,
     PromptButton, PromptLevel, RequestFrameOptions, ResizeEdge, SystemMenuType, SystemNotification,
     SystemNotificationAction, SystemNotificationResponse, TextInputAction, TextInputConfiguration,
-    TextInputStateChange, TextRenderingMode, ThermalState, Tiling, TitlebarOptions, UTF16Selection,
-    WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowButton, WindowButtonLayout,
-    WindowControls, WindowDecorations, WindowInsets, WindowKind, WindowOptions, WindowParams,
-    WindowVisibility, WindowingRequest, get_gamma_correction_ratios, popup,
-    refresh_interval_from_hz,
+    TextInputPurpose, TextInputStateChange, TextRenderingMode, ThermalState, Tiling,
+    TitlebarOptions, UTF16Selection, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
+    WindowButton, WindowButtonLayout, WindowControls, WindowDecorations, WindowInsets, WindowKind,
+    WindowOptions, WindowParams, WindowVisibility, WindowingRequest, get_gamma_correction_ratios,
+    popup, refresh_interval_from_hz,
 };
 #[doc(hidden)]
 pub use platform::{

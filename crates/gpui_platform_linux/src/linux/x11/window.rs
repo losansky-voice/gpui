@@ -6,9 +6,9 @@ use gpui::{
     AnyWindowHandle, Bounds, Decorations, DevicePixels, DisplayId, ForegroundExecutor, GpuSpecs,
     Modifiers, Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler,
     PlatformWindow, Point, PromptButton, PromptLevel, RequestFrameOptions, ResizeEdge,
-    ScaledPixels, Scene, Size, Tiling, VideoAdapter, WindowAppearance, WindowBackgroundAppearance,
-    WindowBounds, WindowDecorations, WindowKind, WindowParams, WindowVisibility,
-    popup::PopupNotSupportedError, px,
+    ScaledPixels, Scene, Size, TextInputConfiguration, TextInputPurpose, Tiling, VideoAdapter,
+    WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind,
+    WindowParams, WindowVisibility, popup::PopupNotSupportedError, px,
 };
 use gpui_renderer_wgpu::{CompositorGpuHint, WgpuRenderer, WgpuSurfaceConfig};
 
@@ -315,6 +315,7 @@ pub(crate) struct X11WindowState {
     renderer: Option<WgpuRenderer>,
     display: Rc<dyn PlatformDisplay>,
     input_handler: Option<PlatformInputHandler>,
+    text_input_purpose: TextInputPurpose,
     appearance: WindowAppearance,
     background_appearance: WindowBackgroundAppearance,
     wm_state: WmState,
@@ -871,6 +872,7 @@ impl X11WindowState {
                 renderer: Some(renderer),
                 atoms: *atoms,
                 input_handler: None,
+                text_input_purpose: TextInputPurpose::default(),
                 wm_state: WmState::default(),
                 // The window is not mapped until the client sees `MapNotify`.
                 visibility: WindowVisibility::Hidden,
@@ -1272,6 +1274,10 @@ impl X11WindowStatePtr {
         }
     }
 
+    pub(crate) fn text_input_purpose(&self) -> TextInputPurpose {
+        self.state.borrow().text_input_purpose
+    }
+
     pub(crate) fn get_ime_area(&self) -> Option<Bounds<ScaledPixels>> {
         let mut state = self.state.borrow_mut();
         let scale_factor = state.scale_factor;
@@ -1634,6 +1640,20 @@ impl PlatformWindow for X11Window {
 
     fn take_input_handler(&mut self) -> Option<PlatformInputHandler> {
         self.0.state.borrow_mut().input_handler.take()
+    }
+
+    fn set_text_input_configuration(&mut self, configuration: TextInputConfiguration) {
+        let mut state = self.0.state.borrow_mut();
+        let previous = std::mem::replace(&mut state.text_input_purpose, configuration.purpose);
+        let client = state.client.clone();
+        drop(state);
+        if previous != configuration.purpose
+            && configuration.purpose == TextInputPurpose::Password
+            && let Some(client) = client.get_client()
+        {
+            // What the previous field was composing must not go on in this one.
+            client.reset_ime();
+        }
     }
 
     fn prompt(

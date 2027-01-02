@@ -39,9 +39,9 @@ use gpui::{
     AnyWindowHandle, Bounds, Capslock, Corners, Decorations, DevicePixels, ExternalDragPayload,
     FrameRequestSource, GpuSpecs, Modifiers, Pixels, PlatformAtlas, PlatformDisplay,
     PlatformFrameSignal, PlatformInput, PlatformInputHandler, PlatformWindow, Point, PromptButton,
-    PromptLevel, RequestFrameOptions, ResizeEdge, Scene, Size, Tiling, VideoAdapter,
-    WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControls, WindowDecorations,
-    WindowKind, WindowParams, WindowVisibility,
+    PromptLevel, RequestFrameOptions, ResizeEdge, Scene, Size, TextInputConfiguration,
+    TextInputPurpose, Tiling, VideoAdapter, WindowAppearance, WindowBackgroundAppearance,
+    WindowBounds, WindowControls, WindowDecorations, WindowKind, WindowParams, WindowVisibility,
     layer_shell::{Anchor, LayerShellNotSupportedError},
     popup::PopupOptions,
     px, size,
@@ -123,6 +123,7 @@ pub(super) struct WaylandWindowState {
     bounds: Bounds<Pixels>,
     scale: f32,
     input_handler: Option<PlatformInputHandler>,
+    text_input_purpose: TextInputPurpose,
     decorations: WindowDecorations,
     background_appearance: WindowBackgroundAppearance,
     fullscreen: bool,
@@ -679,6 +680,7 @@ impl WaylandWindowState {
             bounds,
             scale: 1.0,
             input_handler: None,
+            text_input_purpose: TextInputPurpose::default(),
             decorations: WindowDecorations::Client,
             background_appearance: WindowBackgroundAppearance::Opaque,
             fullscreen: false,
@@ -1094,6 +1096,7 @@ impl WaylandWindowStatePtr {
             return;
         }
         let client = state.client.clone();
+        let purpose = state.text_input_purpose;
         let ime_enabled = if let Some(mut input_handler) = state.input_handler.take() {
             drop(state);
             let accepts_text_input = input_handler.query_accepts_text_input();
@@ -1103,7 +1106,10 @@ impl WaylandWindowStatePtr {
             drop(state);
             false
         };
-        if Some(ime_enabled) == client.ime_enabled() {
+        // A content type holds until the next `enable`, so another purpose needs one too.
+        if Some(ime_enabled) == client.ime_enabled()
+            && (!ime_enabled || purpose == client.ime_purpose())
+        {
             return;
         }
 
@@ -1469,6 +1475,10 @@ impl WaylandWindowStatePtr {
             ime.dispatch(&mut input_handler);
             self.state.borrow_mut().input_handler = Some(input_handler);
         }
+    }
+
+    pub(crate) fn text_input_purpose(&self) -> TextInputPurpose {
+        self.state.borrow().text_input_purpose
     }
 
     pub(crate) fn get_ime_area(&self) -> Option<Bounds<Pixels>> {
@@ -1849,6 +1859,11 @@ impl PlatformWindow for WaylandWindow {
 
     fn take_input_handler(&mut self) -> Option<PlatformInputHandler> {
         self.borrow_mut().input_handler.take()
+    }
+
+    fn set_text_input_configuration(&mut self, configuration: TextInputConfiguration) {
+        // `update_ime_enabled` tells the compositor once the frame is drawn.
+        self.borrow_mut().text_input_purpose = configuration.purpose;
     }
 
     fn prompt(

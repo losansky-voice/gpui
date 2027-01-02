@@ -67,6 +67,14 @@ impl TestWindow {
         }
     }
 
+    pub(crate) fn simulate_accessibility_action(&self, request: accesskit::ActionRequest) {
+        let callbacks = self.0.lock().a11y_callbacks.take();
+        if let Some(callbacks) = callbacks {
+            (callbacks.action)(request);
+            self.0.lock().a11y_callbacks = Some(callbacks);
+        }
+    }
+
     pub(crate) fn simulate_should_close(&self) -> bool {
         let Some(mut handler) = self.0.lock().should_close_handler.take() else {
             return false;
